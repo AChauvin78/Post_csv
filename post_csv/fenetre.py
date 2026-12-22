@@ -1,15 +1,19 @@
-"""Fenêtre principale : sélection à gauche, graphes à droite."""
+"""Fenêtre principale : choix à gauche, graphes à droite."""
 
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+import numpy as np
+from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
     QCompleter,
+    QDoubleSpinBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -23,15 +27,42 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .configurations import PAR_CAPTEUR, PAR_FICHIER, SUPERPOSE, Configuration, Configurations
+from .configurations import (
+    PAR_CAPTEUR,
+    PAR_FICHIER,
+    SUPERPOSE,
+    Configuration,
+    Configurations,
+    Graphe,
+)
 from .donnees import TEMPS, DossierCsv
 from .graphes import ZoneGraphes
+from .reperes import EXTREMITE, FIXE, Limite, instant
 
 PERIODE_AUTO_MS = 2000
+
+
+def ligne(*widgets: QWidget) -> QHBoxLayout:
+    disposition = QHBoxLayout()
+    for w in widgets:
+        disposition.addWidget(w)
+    return disposition
+
+
+def colonne(conteneur: QWidget, *contenu) -> QWidget:
+    """Empile des widgets et des lignes dans le conteneur."""
+    disposition = QVBoxLayout(conteneur)
+    for c in contenu:
+        if isinstance(c, QWidget):
+            disposition.addWidget(c)
+        else:
+            disposition.addLayout(c)
+    return conteneur
 
 
 class ListeACocher(QWidget):
@@ -108,12 +139,70 @@ class ListeACocher(QWidget):
         self.modifiee.emit()
 
 
+class ChoixLimite(QWidget):
+    """Début ou fin de la plage de temps : un repère et un décalage en secondes."""
+
+    modifiee = Signal()
+
+    def __init__(self, texte: str, extremite: str):
+        super().__init__()
+        self._extremite = extremite
+        self.repere = QComboBox()
+        self.repere.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.decalage = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, suffix=" s")
+        self.decalage.setKeyboardTracking(False)  # retracer une fois la saisie terminée
+        self.decalage.setMinimumWidth(110)
+        self.proposer([])
+        self.repere.currentIndexChanged.connect(self._changer)
+        self.decalage.valueChanged.connect(lambda _: self.modifiee.emit())
+        disposition = ligne(QLabel(texte), self.repere, self.decalage)
+        disposition.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(disposition)
+
+    def _changer(self) -> None:
+        self._activer_decalage()
+        self.modifiee.emit()
+
+    def _activer_decalage(self) -> None:
+        repere = self.repere.currentData()
+        self.decalage.setVisible(repere != EXTREMITE)
+        self.decalage.setToolTip(
+            "Temps en secondes" if repere == FIXE else f"Décalage par rapport à {repere}"
+        )
+
+    def proposer(self, reperes: Iterable[str]) -> None:
+        """Met à jour les repères disponibles sans changer le choix en cours."""
+        self._reperes = list(reperes)
+        self.definir(self.valeur())
+
+    def valeur(self) -> Limite:
+        repere = self.repere.currentData() or EXTREMITE
+        return Limite(repere, 0.0 if repere == EXTREMITE else self.decalage.value())
+
+    def definir(self, limite: Limite) -> None:
+        self.repere.blockSignals(True)
+        self.decalage.blockSignals(True)
+        self.repere.clear()
+        self.repere.addItem(self._extremite, EXTREMITE)
+        self.repere.addItem("Temps fixe", FIXE)
+        for r in self._reperes:
+            self.repere.addItem(r, r)
+        if self.repere.findData(limite.repere) < 0:
+            self.repere.addItem(f"{limite.repere} (introuvable)", limite.repere)
+        self.repere.setCurrentIndex(self.repere.findData(limite.repere))
+        self.decalage.setValue(limite.decalage)
+        self._activer_decalage()
+        self.repere.blockSignals(False)
+        self.decalage.blockSignals(False)
+
+
 class FenetrePrincipale(QMainWindow):
     def __init__(self, dossier: Path | None, reglages: QSettings):
         super().__init__()
         self.reglages = reglages
         self.dossier: DossierCsv | None = None
         self.configurations: Configurations | None = None
+        self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
         self.resize(1400, 850)
 
@@ -125,6 +214,7 @@ class FenetrePrincipale(QMainWindow):
         separateur.setCollapsible(0, False)
         separateur.setCollapsible(1, False)
         self.setCentralWidget(separateur)
+        self.onglets.currentChanged.connect(self._tracer)
 
         self._minuterie = QTimer(self, interval=PERIODE_AUTO_MS)
         self._minuterie.timeout.connect(self._actualiser_si_besoin)
@@ -149,7 +239,69 @@ class FenetrePrincipale(QMainWindow):
 
         self.liste_fichiers = ListeACocher("Filtrer les fichiers")
         self.liste_fichiers.modifiee.connect(self._tracer)
+        self.garder_fichiers = QCheckBox("Garder ces fichiers en changeant de configuration")
 
+        self.onglets = QTabWidget()
+        self.onglets.addTab(self._creer_onglet_configuration(), "Configuration")
+        self.onglets.addTab(self._creer_onglet_composer(), "Composer un graphe")
+
+        fichiers = QGroupBox("Fichiers", flat=True)
+        colonne(fichiers, self.liste_fichiers, self.garder_fichiers)
+        fichiers.layout().setContentsMargins(0, 4, 0, 0)
+
+        sections = QSplitter(Qt.Orientation.Vertical)
+        sections.setChildrenCollapsible(False)
+        sections.addWidget(self.onglets)
+        sections.addWidget(fichiers)
+        sections.setSizes([480, 270])
+
+        panneau = QWidget()
+        panneau.setMinimumWidth(320)
+        disposition = QVBoxLayout(panneau)
+        disposition.addWidget(choisir)
+        disposition.addWidget(self.etiquette_dossier)
+        disposition.addWidget(sections, 1)
+        return panneau
+
+    def _creer_onglet_configuration(self) -> QWidget:
+        self.choix_config = QComboBox(placeholderText="Aucune configuration")
+        self.choix_config.currentIndexChanged.connect(self._charger_config)
+        nouvelle = QPushButton("Nouvelle…")
+        nouvelle.clicked.connect(self._demander_nouvelle_config)
+        self.bouton_memoriser = QPushButton("Enregistrer")
+        self.bouton_memoriser.setToolTip(
+            "Mémoriser les fichiers cochés et les limites de temps dans cette configuration"
+        )
+        self.bouton_memoriser.clicked.connect(self.memoriser_config)
+        self.bouton_supprimer_config = QPushButton("Supprimer")
+        self.bouton_supprimer_config.clicked.connect(self._supprimer_config)
+
+        self.liste_graphes = QListWidget()
+        self.liste_graphes.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.liste_graphes.itemSelectionChanged.connect(self._tracer)
+        self.liste_graphes.itemDoubleClicked.connect(lambda _: self._modifier_graphe())
+        aide = QLabel("Cliquer pour afficher. Ctrl + clic pour en afficher plusieurs.")
+        aide.setWordWrap(True)
+        aide.setStyleSheet("color: #666666;")
+
+        ajouter = QPushButton("Ajouter…", toolTip="Composer un nouveau graphe")
+        ajouter.clicked.connect(self._nouveau_graphe)
+        self.bouton_modifier = QPushButton("Modifier…")
+        self.bouton_modifier.clicked.connect(self._modifier_graphe)
+        self.bouton_retirer = QPushButton("Retirer")
+        self.bouton_retirer.clicked.connect(self._retirer_graphes)
+
+        return colonne(
+            QWidget(),
+            self.choix_config,
+            ligne(nouvelle, self.bouton_memoriser, self.bouton_supprimer_config),
+            QLabel("Graphes"),
+            self.liste_graphes,
+            aide,
+            ligne(ajouter, self.bouton_modifier, self.bouton_retirer),
+        )
+
+    def _creer_onglet_composer(self) -> QWidget:
         self.axe_x = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
         self.axe_x.setToolTip("Temps ou n'importe quel capteur. On peut taper pour chercher.")
         self.axe_x.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
@@ -159,63 +311,6 @@ class FenetrePrincipale(QMainWindow):
         self.liste_y = ListeACocher("Filtrer les capteurs")
         self.liste_y.modifiee.connect(self._tracer)
 
-        self.liste_configs = QListWidget()
-        self.liste_configs.setToolTip("Double-cliquer pour charger la configuration")
-        self.liste_configs.itemDoubleClicked.connect(lambda _: self._charger_config())
-        self.liste_configs.itemSelectionChanged.connect(self._maj_boutons_config)
-        self.bouton_charger = QPushButton("Charger")
-        self.bouton_charger.setToolTip("Reprendre les fichiers, les capteurs et l'affichage")
-        self.bouton_charger.clicked.connect(lambda: self._charger_config())
-        self.bouton_groupe = QPushButton("Fichiers seuls")
-        self.bouton_groupe.setToolTip("Changer de groupe de fichiers en gardant les capteurs")
-        self.bouton_groupe.clicked.connect(lambda: self._charger_config(fichiers_seuls=True))
-        self.bouton_supprimer = QPushButton("Supprimer")
-        self.bouton_supprimer.clicked.connect(self._supprimer_config)
-        self.bouton_enregistrer = QPushButton("Enregistrer la sélection…")
-        self.bouton_enregistrer.clicked.connect(self._demander_enregistrement)
-
-        def groupe(titre: str, *contenu) -> QGroupBox:
-            boite = QGroupBox(titre, flat=True)
-            disposition = QVBoxLayout(boite)
-            disposition.setContentsMargins(0, 4, 0, 0)
-            for c in contenu:
-                if isinstance(c, QWidget):
-                    disposition.addWidget(c)
-                else:
-                    disposition.addLayout(c)
-            return boite
-
-        def ligne(*widgets: QWidget) -> QHBoxLayout:
-            disposition = QHBoxLayout()
-            for w in widgets:
-                disposition.addWidget(w)
-            return disposition
-
-        sections = QSplitter(Qt.Orientation.Vertical)
-        sections.setChildrenCollapsible(False)
-        sections.addWidget(groupe("Fichiers", self.liste_fichiers))
-        sections.addWidget(
-            groupe("Capteurs", QLabel("Axe X"), self.axe_x, QLabel("Axe Y"), self.liste_y)
-        )
-        sections.addWidget(
-            groupe(
-                "Configurations",
-                self.bouton_enregistrer,
-                self.liste_configs,
-                ligne(self.bouton_charger, self.bouton_groupe, self.bouton_supprimer),
-            )
-        )
-        sections.setSizes([240, 330, 210])
-
-        panneau = QWidget()
-        panneau.setMinimumWidth(300)
-        disposition = QVBoxLayout(panneau)
-        disposition.addWidget(choisir)
-        disposition.addWidget(self.etiquette_dossier)
-        disposition.addWidget(sections, 1)
-        return panneau
-
-    def _creer_panneau_graphes(self) -> QWidget:
         self.disposition_graphes = QComboBox()
         self.disposition_graphes.addItem("Un graphe par capteur", PAR_CAPTEUR)
         self.disposition_graphes.addItem("Un graphe par fichier", PAR_FICHIER)
@@ -223,6 +318,33 @@ class FenetrePrincipale(QMainWindow):
         self.disposition_graphes.currentIndexChanged.connect(self._tracer)
         self.points = QCheckBox("Points", toolTip="Tracer des points au lieu de lignes")
         self.points.toggled.connect(self._tracer)
+        affichage = ligne(self.disposition_graphes, self.points)
+        affichage.setStretch(0, 1)
+
+        self.nom_graphe = QLineEdit()
+        self.bouton_ajouter = QPushButton("Ajouter à la configuration")
+        self.bouton_ajouter.clicked.connect(lambda: self.enregistrer_graphe())
+        self.bouton_remplacer = QPushButton("Enregistrer la modification")
+        self.bouton_remplacer.clicked.connect(lambda: self.enregistrer_graphe(remplacer=True))
+
+        return colonne(
+            QWidget(),
+            QLabel("Axe X"),
+            self.axe_x,
+            QLabel("Axe Y"),
+            self.liste_y,
+            affichage,
+            QLabel("Nom du graphe"),
+            self.nom_graphe,
+            self.bouton_remplacer,
+            self.bouton_ajouter,
+        )
+
+    def _creer_panneau_graphes(self) -> QWidget:
+        self.debut = ChoixLimite("Afficher de", "Début du fichier")
+        self.fin = ChoixLimite("à", "Fin du fichier")
+        self.debut.modifiee.connect(self._tracer)
+        self.fin.modifiee.connect(self._tracer)
 
         actualiser = QPushButton("Actualiser (F5)", toolTip="Relire les CSV modifiés ou ajoutés")
         actualiser.setShortcut(QKeySequence("F5"))
@@ -240,16 +362,17 @@ class FenetrePrincipale(QMainWindow):
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setStyleSheet("color: #666666; font-size: 14pt; background: white;")
 
-        barre = QHBoxLayout()
-        for w in (self.disposition_graphes, self.points):
-            barre.addWidget(w)
-        barre.addStretch()
+        limites = ligne(self.debut, self.fin)
+        limites.addStretch()
+        actions = QHBoxLayout()
+        actions.addStretch()
         for w in (self.auto, actualiser, vue, exporter):
-            barre.addWidget(w)
+            actions.addWidget(w)
 
         panneau = QWidget()
         disposition = QVBoxLayout(panneau)
-        disposition.addLayout(barre)
+        disposition.addLayout(actions)
+        disposition.addLayout(limites)
         disposition.addWidget(self.defilement, 1)
         disposition.addWidget(self.message_vide, 1)
         return panneau
@@ -277,23 +400,32 @@ class FenetrePrincipale(QMainWindow):
         self.reglages.setValue("dossier", str(chemin))
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
-        self.bouton_enregistrer.setEnabled(self.configurations is not None)
-        self._remplir_listes(Configuration())
-        self._remplir_configs()
-        self._tracer()
+
+        self.liste_fichiers.remplir(dossier.fichiers, [])
+        self.debut.proposer(dossier.reperes)
+        self.fin.proposer(dossier.reperes)
+        self.debut.definir(Limite())
+        self.fin.definir(Limite())
+        self._composer(Graphe())
+        # Reprendre la dernière configuration utilisée, sinon la première.
+        self._remplir_configs(self.reglages.value("configuration", ""))
+        self.onglets.setCurrentIndex(0)
+        self._charger_config()
 
     def actualiser(self) -> None:
         """Relit les CSV du disque en gardant la sélection et le zoom."""
         if not self.dossier:
             return
-        selection = self.selection()
         try:
             self.dossier.actualiser()
         except OSError as e:
             self.auto.setChecked(False)
             QMessageBox.warning(self, "Actualisation impossible", str(e))
             return
-        self._remplir_listes(selection)
+        self.liste_fichiers.remplir(self.dossier.fichiers, self.liste_fichiers.coches())
+        self.debut.proposer(self.dossier.reperes)
+        self.fin.proposer(self.dossier.reperes)
+        self._composer(self.graphe_compose(), self._graphe_modifie)
         self._tracer()
 
     def _actualiser_si_besoin(self) -> None:
@@ -303,16 +435,260 @@ class FenetrePrincipale(QMainWindow):
         except OSError:
             pass  # dossier momentanément inaccessible (réseau) : nouvel essai plus tard
 
-    # -------------------------------------------------------------- sélection
+    # ------------------------------------------------------------------ tracé
 
-    def selection(self) -> Configuration:
-        return Configuration(
+    def _graphes_a_tracer(self) -> list[Graphe]:
+        if self.onglets.currentIndex() == 1:
+            graphe = self.graphe_compose()
+            return [replace(graphe, nom="")] if graphe.y else []
+        config = self._config()
+        lignes = sorted(i.row() for i in self.liste_graphes.selectedIndexes())
+        return [config.graphes[i] for i in lignes] if config else []
+
+    def _tracer(self) -> None:
+        graphes = self._graphes_a_tracer()
+        fichiers = self.liste_fichiers.coches()
+        debut, fin = self.debut.valeur(), self.fin.valeur()
+        donnees, sans_repere = {}, []
+        if self.dossier and fichiers:
+            utiles = {c for g in graphes for c in (g.x, *g.y)}
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                for f in fichiers:
+                    t0 = instant(debut, f, self.dossier.reperes, -np.inf)
+                    t1 = instant(fin, f, self.dossier.reperes, np.inf)
+                    if t0 is None or t1 is None:
+                        sans_repere.append(f)
+                        continue
+                    colonnes = self.dossier.charger(f)
+                    if colonnes:
+                        garder = (colonnes[TEMPS] >= t0) & (colonnes[TEMPS] <= t1)
+                        colonnes = {c: v[garder] for c, v in colonnes.items() if c in utiles}
+                    donnees[f] = colonnes
+            finally:
+                QApplication.restoreOverrideCursor()
+        # Les couleurs dépendent de tous les fichiers cochés, même sans repère.
+        manquants = self.graphes.tracer(
+            graphes, fichiers, {f: donnees.get(f, {}) for f in fichiers}, (debut, fin)
+        )
+        prefixes = tuple(f"{f} / " for f in sans_repere)
+        manquants = [m for m in manquants if not m.startswith(prefixes)]
+        self._annoter_listes(fichiers)
+        self._maj_boutons()
+
+        pret = bool(fichiers and graphes)
+        self.defilement.setVisible(pret)
+        self.message_vide.setVisible(not pret)
+        self.message_vide.setText(self._consigne(fichiers))
+        self._afficher_etat(sans_repere, manquants)
+
+    def _consigne(self, fichiers: list[str]) -> str:
+        if not self.dossier:
+            return "Choisissez le dossier qui contient vos fichiers CSV."
+        if not self.dossier.fichiers:
+            return "Ce dossier ne contient aucun fichier CSV."
+        if self.onglets.currentIndex() == 1:
+            if not self.liste_y.coches():
+                return "Cochez un ou plusieurs capteurs pour l'axe Y."
+        elif not self._config():
+            return "Créez une configuration avec « Nouvelle… », puis ajoutez-y des graphes."
+        elif not self._config().graphes:
+            return "Cette configuration est vide : cliquez sur « Ajouter… » pour composer un graphe."
+        elif not self.liste_graphes.selectedItems():
+            return "Choisissez un ou plusieurs graphes dans la liste."
+        return "Cochez un ou plusieurs fichiers." if not fichiers else ""
+
+    def _annoter_listes(self, fichiers: list[str]) -> None:
+        if not self.dossier:
+            return
+        self.liste_fichiers.annoter(
+            {f: f"Lecture impossible : {e}" for f, e in self.dossier.erreurs.items()}
+        )
+        choisis = [self.dossier.capteurs_par_fichier[f] for f in fichiers]
+        absents = {
+            c: "Absent des fichiers cochés"
+            for c in self.dossier.capteurs
+            if choisis and not any(c in capteurs for capteurs in choisis)
+        }
+        self.liste_y.annoter(absents)
+
+    def _afficher_etat(self, sans_repere: list[str], manquants: list[str]) -> None:
+        def resume(elements: list[str]) -> str:
+            suite = f" et {len(elements) - 3} autres" if len(elements) > 3 else ""
+            return ", ".join(elements[:3]) + suite
+
+        messages = []
+        if self.dossier and self.dossier.erreurs:
+            messages.append("Lecture impossible : " + resume(list(self.dossier.erreurs)))
+        if self.dossier:
+            messages += [f"{f} : {e}" for f, e in self.dossier.erreurs_reperes.items()]
+        if sans_repere:
+            messages.append("Limite de temps non définie pour " + resume(sans_repere))
+        if manquants:
+            messages.append("Pas de données pour " + resume(manquants))
+        self.statusBar().showMessage(
+            ".  ".join(messages)
+            or "Molette : zoom, glisser : déplacer, clic droit + glisser : étirer un axe."
+        )
+
+    def _maj_boutons(self) -> None:
+        config, modifiable = self._config(), self.configurations is not None
+        nb = len(self.liste_graphes.selectedItems())
+        self.bouton_memoriser.setEnabled(config is not None)
+        self.bouton_supprimer_config.setEnabled(config is not None)
+        self.bouton_modifier.setEnabled(nb == 1)
+        self.bouton_retirer.setEnabled(nb > 0)
+        compose = self.graphe_compose()
+        self.nom_graphe.setPlaceholderText(self._nom_par_defaut(compose))
+        self.bouton_ajouter.setEnabled(modifiable and bool(compose.y))
+        self.bouton_remplacer.setEnabled(bool(compose.y))
+        self.bouton_remplacer.setVisible(self._graphe_modifie is not None)
+
+    # --------------------------------------------------------- configurations
+
+    def _config(self) -> Configuration | None:
+        nom = self.choix_config.currentText()
+        if self.configurations and nom in self.configurations:
+            return self.configurations[nom]
+        return None
+
+    def _remplir_configs(self, choisie: str) -> None:
+        noms = self.configurations.noms if self.configurations else []
+        self.choix_config.blockSignals(True)
+        self.choix_config.clear()
+        self.choix_config.addItems(noms)
+        index = max(0, self.choix_config.findText(choisie)) if noms else -1
+        self.choix_config.setCurrentIndex(index)
+        self.choix_config.blockSignals(False)
+
+    def _remplir_graphes(self, choisis: Iterable[str]) -> None:
+        choisis = set(choisis)
+        self.liste_graphes.blockSignals(True)
+        self.liste_graphes.clear()
+        for g in self._config().graphes if self._config() else []:
+            element = QListWidgetItem(g.nom)
+            element.setToolTip(f"{', '.join(g.y)}\nen fonction de {g.x}")
+            self.liste_graphes.addItem(element)
+            if g.nom in choisis:
+                self.liste_graphes.setCurrentItem(element, QItemSelectionModel.SelectionFlag.Select)
+        self.liste_graphes.blockSignals(False)
+
+    def _charger_config(self) -> None:
+        """Affiche la configuration choisie, en commençant par son premier graphe."""
+        config = self._config()
+        self._graphe_modifie = None
+        self._remplir_graphes([g.nom for g in config.graphes[:1]] if config else [])
+        introuvables = []
+        if config:
+            self.reglages.setValue("configuration", self.choix_config.currentText())
+            self.debut.definir(config.debut)
+            self.fin.definir(config.fin)
+            if not self.garder_fichiers.isChecked():
+                self.liste_fichiers.remplir(self.dossier.fichiers, config.fichiers)
+                introuvables = [f for f in config.fichiers if f not in self.dossier.fichiers]
+        self._tracer()
+        if introuvables:
+            QMessageBox.warning(
+                self,
+                "Configuration incomplète",
+                "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables),
+            )
+
+    def _ecrire_config(self, nom: str, config: Configuration) -> bool:
+        try:
+            self.configurations.enregistrer(nom, config)
+        except OSError as e:
+            QMessageBox.warning(self, "Enregistrement impossible", str(e))
+            return False
+        return True
+
+    def _demander_nouvelle_config(self) -> bool:
+        if not self.configurations:
+            return False
+        nom, valide = QInputDialog.getText(
+            self, "Nouvelle configuration", "Nom de la configuration :"
+        )
+        nom = nom.strip()
+        if not valide or not nom:
+            return False
+        if nom in self.configurations:
+            QMessageBox.warning(self, "Nom déjà utilisé", f"« {nom} » existe déjà.")
+            return False
+        return self.creer_config(nom)
+
+    def creer_config(self, nom: str) -> bool:
+        """Configuration sans graphe, avec les fichiers et les limites actuels."""
+        config = Configuration(
+            [], self.liste_fichiers.coches(), self.debut.valeur(), self.fin.valeur()
+        )
+        if not self._ecrire_config(nom, config):
+            return False
+        self._remplir_configs(nom)
+        self._remplir_graphes([])
+        self.reglages.setValue("configuration", nom)
+        self._tracer()
+        return True
+
+    def memoriser_config(self) -> None:
+        nom = self.choix_config.currentText()
+        config = replace(
+            self._config(),
             fichiers=self.liste_fichiers.coches(),
+            debut=self.debut.valeur(),
+            fin=self.fin.valeur(),
+        )
+        if self._ecrire_config(nom, config):
+            self.statusBar().showMessage(f"Fichiers et limites enregistrés dans « {nom} ».", 5000)
+
+    def _supprimer_config(self) -> None:
+        nom = self.choix_config.currentText()
+        if self._confirmer(
+            f"Supprimer la configuration « {nom} » et ses graphes ? Les CSV ne sont pas touchés."
+        ):
+            try:
+                self.configurations.supprimer(nom)
+            except OSError as e:
+                QMessageBox.warning(self, "Suppression impossible", str(e))
+                return
+            self._remplir_configs("")
+            self._charger_config()
+
+    # ------------------------------------------------- graphes d'une configuration
+
+    def graphe_compose(self) -> Graphe:
+        """Le graphe décrit par l'onglet « Composer »."""
+        return Graphe(
+            nom=self.nom_graphe.text().strip(),
             x=self.axe_x.itemText(self.axe_x.currentIndex()) or TEMPS,
             y=self.liste_y.coches(),
             disposition=self.disposition_graphes.currentData(),
             points=self.points.isChecked(),
         )
+
+    @staticmethod
+    def _nom_par_defaut(graphe: Graphe) -> str:
+        if not graphe.y:
+            return ""
+        nom = ", ".join(graphe.y)
+        return nom if graphe.x == TEMPS else f"{nom} / {graphe.x}"
+
+    def _composer(self, graphe: Graphe, modifie: str | None = None) -> None:
+        """Remplit l'onglet « Composer ». `modifie` : nom du graphe existant à remplacer."""
+        self._graphe_modifie = modifie
+        capteurs = self.dossier.capteurs
+        self.nom_graphe.setText(graphe.nom)
+        self.liste_y.remplir(capteurs, graphe.y)
+        for widget in (self.axe_x, self.disposition_graphes, self.points):
+            widget.blockSignals(True)
+        self.axe_x.clear()
+        self.axe_x.addItems([TEMPS, *capteurs])
+        self.axe_x.setCurrentIndex(max(0, self.axe_x.findText(graphe.x)))
+        self.disposition_graphes.setCurrentIndex(
+            max(0, self.disposition_graphes.findData(graphe.disposition))
+        )
+        self.points.setChecked(graphe.points)
+        for widget in (self.axe_x, self.disposition_graphes, self.points):
+            widget.blockSignals(False)
 
     def _valider_axe_x(self) -> None:
         """Accepte un nom tapé au clavier, sinon revient au choix précédent."""
@@ -322,155 +698,68 @@ class FenetrePrincipale(QMainWindow):
         else:
             self.axe_x.setEditText(self.axe_x.itemText(self.axe_x.currentIndex()))
 
-    def _remplir_listes(self, config: Configuration) -> None:
-        capteurs = self.dossier.capteurs
-        self.liste_fichiers.remplir(self.dossier.fichiers, config.fichiers)
-        self.liste_y.remplir(capteurs, config.y)
-        self.axe_x.blockSignals(True)
-        self.axe_x.clear()
-        self.axe_x.addItems([TEMPS, *capteurs])
-        self.axe_x.setCurrentIndex(max(0, self.axe_x.findText(config.x)))
-        self.axe_x.blockSignals(False)
+    def _nouveau_graphe(self) -> None:
+        if self.dossier:
+            self._composer(Graphe())
+            self.onglets.setCurrentIndex(1)
 
-    def _tracer(self) -> None:
-        config = self.selection()
-        donnees = {}
-        if self.dossier and config.fichiers:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                donnees = {f: self.dossier.charger(f) for f in config.fichiers}
-            finally:
-                QApplication.restoreOverrideCursor()
-        manquants = self.graphes.tracer(config, donnees)
-        self._annoter_listes(config)
-
-        pret = bool(config.fichiers and config.y)
-        self.defilement.setVisible(pret)
-        self.message_vide.setVisible(not pret)
-        self.message_vide.setText(self._consigne(config))
-        self._afficher_etat(config, manquants)
-
-    def _consigne(self, config: Configuration) -> str:
-        if not self.dossier:
-            return "Choisissez le dossier qui contient vos fichiers CSV."
-        if not self.dossier.fichiers:
-            return "Ce dossier ne contient aucun fichier CSV."
-        if not config.fichiers:
-            return "Cochez un ou plusieurs fichiers, ou chargez une configuration."
-        return "Cochez un ou plusieurs capteurs pour l'axe Y."
-
-    def _annoter_listes(self, config: Configuration) -> None:
-        if not self.dossier:
+    def _modifier_graphe(self) -> None:
+        lignes = self.liste_graphes.selectedIndexes()
+        if len(lignes) != 1:
             return
-        self.liste_fichiers.annoter(
-            {f: f"Lecture impossible : {e}" for f, e in self.dossier.erreurs.items()}
-        )
-        choisis = [self.dossier.capteurs_par_fichier[f] for f in config.fichiers]
-        absents = {
-            c: "Absent des fichiers cochés"
-            for c in self.dossier.capteurs
-            if choisis and not any(c in capteurs for capteurs in choisis)
-        }
-        self.liste_y.annoter(absents)
-
-    def _afficher_etat(self, config: Configuration, manquants: list[str]) -> None:
-        messages = []
-        if self.dossier and self.dossier.erreurs:
-            messages.append("Lecture impossible : " + ", ".join(self.dossier.erreurs))
-        if manquants:
-            suite = f" et {len(manquants) - 3} autres" if len(manquants) > 3 else ""
-            messages.append("Pas de données pour " + ", ".join(manquants[:3]) + suite)
-        if not messages:
-            messages.append(
-                f"Fichiers cochés : {len(config.fichiers)}, capteurs en Y : {len(config.y)}. "
-                "Molette : zoom, glisser : déplacer, clic droit + glisser : étirer un axe."
-            )
-        self.statusBar().showMessage(".  ".join(messages))
-
-    # --------------------------------------------------------- configurations
-
-    def _remplir_configs(self, selectionnee: str = "") -> None:
-        self.liste_configs.clear()
-        if self.configurations:
-            self.liste_configs.addItems(self.configurations.noms)
-        for e in self.liste_configs.findItems(selectionnee, Qt.MatchFlag.MatchExactly):
-            self.liste_configs.setCurrentItem(e)
-        self._maj_boutons_config()
-
-    def _config_choisie(self) -> str | None:
-        elements = self.liste_configs.selectedItems()
-        return elements[0].text() if elements else None
-
-    def _maj_boutons_config(self) -> None:
-        for b in (self.bouton_charger, self.bouton_groupe, self.bouton_supprimer):
-            b.setEnabled(self._config_choisie() is not None)
-
-    def _demander_enregistrement(self) -> None:
-        nom, valide = QInputDialog.getText(
-            self, "Enregistrer la sélection", "Nom de la configuration :",
-            text=self._config_choisie() or "",
-        )  # fmt: skip
-        nom = nom.strip()
-        if not valide or not nom:
-            return
-        if nom in self.configurations and not self._confirmer(
-            f"La configuration « {nom} » existe déjà. La remplacer ?"
-        ):
-            return
-        self.enregistrer_config(nom)
-
-    def enregistrer_config(self, nom: str) -> None:
-        try:
-            self.configurations.enregistrer(nom, self.selection())
-        except OSError as e:
-            QMessageBox.warning(self, "Enregistrement impossible", str(e))
-            return
-        self._remplir_configs(nom)
-
-    def _supprimer_config(self) -> None:
-        nom = self._config_choisie()
-        if self._confirmer(f"Supprimer la configuration « {nom} » ? Les CSV ne sont pas touchés."):
-            try:
-                self.configurations.supprimer(nom)
-            except OSError as e:
-                QMessageBox.warning(self, "Suppression impossible", str(e))
-            self._remplir_configs()
-
-    def _charger_config(self, fichiers_seuls: bool = False) -> None:
-        nom = self._config_choisie()
-        if nom is None:
-            return
-        config = self.configurations[nom]
-        if fichiers_seuls:
-            actuelle = self.selection()
-            actuelle.fichiers = config.fichiers
-        else:
-            actuelle = config
-            for widget in (self.disposition_graphes, self.points):
-                widget.blockSignals(True)
-            index = self.disposition_graphes.findData(config.disposition)
-            self.disposition_graphes.setCurrentIndex(max(0, index))
-            self.points.setChecked(config.points)
-            for widget in (self.disposition_graphes, self.points):
-                widget.blockSignals(False)
-        self._remplir_listes(actuelle)
-        self._tracer()
-
-        connus = {TEMPS, *self.dossier.capteurs}
-        introuvables = [f for f in actuelle.fichiers if f not in self.dossier.fichiers]
-        introuvables += [c for c in (actuelle.x, *actuelle.y) if c not in connus]
-        if introuvables:
+        graphe = self._config().graphes[lignes[0].row()]
+        absents = [c for c in (graphe.x, *graphe.y) if c not in (TEMPS, *self.dossier.capteurs)]
+        if absents:
+            # Enregistrer depuis « Composer » ferait perdre ces capteurs.
             QMessageBox.warning(
                 self,
-                "Configuration incomplète",
-                "Introuvable dans le dossier :\n" + "\n".join(introuvables),
+                "Modification impossible",
+                "Capteurs introuvables dans ce dossier :\n" + "\n".join(absents),
             )
+            return
+        self._composer(graphe, graphe.nom)
+        self.onglets.setCurrentIndex(1)
+
+    def enregistrer_graphe(self, remplacer: bool = False) -> None:
+        """Ajoute le graphe composé à la configuration, ou remplace celui qu'on modifie."""
+        if not self._config() and not self._demander_nouvelle_config():
+            return
+        config = self._config()
+        graphe = self.graphe_compose()
+        graphe.nom = graphe.nom or self._nom_par_defaut(graphe)
+        ancien = self._graphe_modifie if remplacer else None
+        if any(g.nom == graphe.nom != ancien for g in config.graphes):
+            QMessageBox.warning(
+                self,
+                "Nom déjà utilisé",
+                f"Cette configuration contient déjà un graphe « {graphe.nom} ». "
+                "Donnez un autre nom.",
+            )
+            return
+        if remplacer:
+            graphes = [graphe if g.nom == ancien else g for g in config.graphes]
+        else:
+            graphes = [*config.graphes, graphe]
+        if self._ecrire_config(self.choix_config.currentText(), replace(config, graphes=graphes)):
+            self._composer(Graphe())
+            self._remplir_graphes([graphe.nom])
+            self.onglets.setCurrentIndex(0)
+
+    def _retirer_graphes(self) -> None:
+        noms = [e.text() for e in self.liste_graphes.selectedItems()]
+        if not self._confirmer("Retirer de la configuration :\n" + "\n".join(noms)):
+            return
+        config = self._config()
+        graphes = [g for g in config.graphes if g.nom not in noms]
+        if self._ecrire_config(self.choix_config.currentText(), replace(config, graphes=graphes)):
+            self._remplir_graphes([g.nom for g in graphes[:1]])
+            self._tracer()
+
+    # ----------------------------------------------------------------- divers
 
     def _confirmer(self, question: str) -> bool:
         reponse = QMessageBox.question(self, "Confirmation", question)
         return reponse == QMessageBox.StandardButton.Yes
-
-    # ----------------------------------------------------------------- divers
 
     def _exporter(self) -> None:
         chemin, _ = QFileDialog.getSaveFileName(

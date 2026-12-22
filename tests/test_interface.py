@@ -10,6 +10,7 @@ from post_csv.configurations import PAR_FICHIER, SUPERPOSE
 from post_csv.donnees import TEMPS
 from post_csv.fenetre import FenetrePrincipale
 from post_csv.graphes import NuagePoints
+from post_csv.reperes import Limite
 
 
 @pytest.fixture
@@ -19,10 +20,13 @@ def fenetre(tmp_path):
     donnees.mkdir()
     (donnees / "a.csv").write_text("t,P,Q\n0,1,10\n1,2,20\n2,3,30\n")
     (donnees / "b.csv").write_text("t,P,R\n0,4,1\n1,5,2\n2,6,3\n")
+    (donnees / "H0.csv").write_text("a,1\nb,2\n")
+    (donnees / "H1.csv").write_text("a,2\n")
     reglages = QSettings(str(tmp_path / "reglages.ini"), QSettings.Format.IniFormat)
     f = FenetrePrincipale(donnees, reglages)
     f.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     f.show()
+    f.onglets.setCurrentIndex(1)  # « Composer »
     app.processEvents()
     yield f
     f.close()
@@ -41,16 +45,33 @@ def choisir_x(f, nom):
 
 
 def courbes(f):
-    """{graphe: [(x, y), ...]} tel que transmis aux objets affichés (avant rognage au zoom)."""
+    """{capteur ou fichier: [(x, y), ...]} tel que transmis aux objets affichés (avant rognage au zoom)."""
 
     def donnees(element):
         points = isinstance(element, NuagePoints)
         return element.getData() if points else element.getOriginalDataset()
 
     return {
-        cle: [tuple(v.tolist() for v in donnees(c.element)) for c in cs]
+        cle[-1]: [tuple(v.tolist() for v in donnees(c.element)) for c in cs]
         for cle, cs in f.graphes._courbes.items()
     }
+
+
+def cadre(f):
+    return next(iter(f.graphes._cadres.values()))
+
+
+def composer(f, nom, x, *y):
+    f.nom_graphe.setText(nom)
+    choisir_x(f, x)
+    cocher(f.liste_y, *y)
+
+
+def choisir_graphes(f, *noms):
+    f.liste_graphes.clearSelection()
+    for i in range(f.liste_graphes.count()):
+        if f.liste_graphes.item(i).text() in noms:
+            f.liste_graphes.item(i).setSelected(True)
 
 
 def test_mise_a_jour_immediate_et_dispositions(fenetre):
@@ -84,39 +105,90 @@ def test_points_et_courbe_masquee(fenetre):
     assert not fenetre.grab().isNull()
     assert courbes(fenetre)["P"][1] == ([0, 1, 2], [4, 5, 6])
 
-    g = fenetre.graphes._graphes["P"]
+    g = cadre(fenetre)
     assert len(g.legend.items) == 2
     point = g.vb.mapViewToScene(QPointF(1, 5))
     fenetre.graphes._survoler(point)
     assert "b.csv\nP = 5\n" in fenetre.graphes._survol[2].toPlainText()
-    fenetre.graphes._courbes["P"][1].element.setVisible(False)
+    next(iter(fenetre.graphes._courbes.values()))[1].element.setVisible(False)
     fenetre.graphes._survoler(point)
     assert fenetre.graphes._survol is None
 
 
 def test_configurations(fenetre):
-    cocher(fenetre.liste_fichiers, "a.csv")
-    cocher(fenetre.liste_y, "P")
-    choisir_x(fenetre, "Q")
-    fenetre.enregistrer_config("groupe A")
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.creer_config("A")
+    composer(f, "", TEMPS, "P")
+    f.enregistrer_graphe()
+    assert f.onglets.currentIndex() == 0  # retour à la liste, nouveau graphe affiché
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}
+    f._nouveau_graphe()
+    composer(f, "PQ", "Q", "P")
+    f.enregistrer_graphe()
+    assert [g.nom for g in f._config().graphes] == ["P", "PQ"]
+    choisir_graphes(f, "P", "PQ")
+    assert len(f.graphes._cadres) == 2
 
-    cocher(fenetre.liste_fichiers, "b.csv")
-    cocher(fenetre.liste_y, "R")
-    choisir_x(fenetre, TEMPS)
-    fenetre._charger_config(fichiers_seuls=True)
-    s = fenetre.selection()
-    assert (s.fichiers, s.x, s.y) == (["a.csv"], TEMPS, ["R"])
-    fenetre._charger_config()
-    s = fenetre.selection()
-    assert (s.fichiers, s.x, s.y) == (["a.csv"], "Q", ["P"])
+    # Modifier : remplace au lieu d'ajouter, et permet de renommer.
+    choisir_graphes(f, "PQ")
+    f._modifier_graphe()
+    assert (f.graphe_compose().x, f.graphe_compose().y) == ("Q", ["P"])
+    composer(f, "QT", TEMPS, "Q")
+    f.enregistrer_graphe(remplacer=True)
+    assert [(g.nom, g.y) for g in f._config().graphes] == [("P", ["P"]), ("QT", ["Q"])]
+
+    cocher(f.liste_fichiers, "b.csv")
+    f.creer_config("B")
+    assert f.liste_graphes.count() == 0
+    f.choix_config.setCurrentText("A")
+    assert f.liste_fichiers.coches() == ["a.csv"]
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}  # premier graphe affiché d'office
+    f.choix_config.setCurrentText("B")
+    f.garder_fichiers.setChecked(True)
+    f.choix_config.setCurrentText("A")
+    assert f.liste_fichiers.coches() == ["b.csv"]
+
+    # À la réouverture du dossier, la dernière configuration revient.
+    f.garder_fichiers.setChecked(False)
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert f.choix_config.currentText() == "A"
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}
+
+
+def test_limites_temporelles(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    composer(f, "", TEMPS, "P")
+    f.debut.repere.setCurrentIndex(f.debut.repere.findData("H0"))
+    assert courbes(f) == {"P": [([1, 2], [2, 3]), ([2], [6])]}
+    f.debut.decalage.setValue(-1)
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3]), ([1, 2], [5, 6])]}
+    composer(f, "", "Q", "P")  # aussi pour un graphe capteur contre capteur
+    f.debut.decalage.setValue(0)
+    assert courbes(f) == {"P": [([20, 30], [2, 3])]}
+
+    composer(f, "", TEMPS, "P")
+    f.fin.repere.setCurrentIndex(f.fin.repere.findData("H1"))
+    assert courbes(f) == {"P": [([1, 2], [2, 3])]}
+    assert "Limite de temps non définie pour b.csv" in f.statusBar().currentMessage()
+
+    f.creer_config("avec limites")
+    f.debut.definir(Limite())
+    f._charger_config()
+    assert (f.debut.valeur(), f.fin.valeur()) == (Limite("H0"), Limite("H1"))
+    (f.dossier.dossier / "H1.csv").unlink()
+    f.actualiser()
+    assert f.fin.valeur() == Limite("H1")
+    assert courbes(f) == {}
 
 
 def test_actualiser_garde_selection_et_zoom(fenetre):
     cocher(fenetre.liste_fichiers, "a.csv")
     cocher(fenetre.liste_y, "P")
-    fenetre.graphes._graphes["P"].setXRange(0.5, 1.5, padding=0)
+    cadre(fenetre).setXRange(0.5, 1.5, padding=0)
     chemin = fenetre.dossier.dossier / "a.csv"
     chemin.write_text("t,P,Q\n0,1,10\n1,2,20\n2,3,30\n3,9,40\n")
     fenetre._actualiser_si_besoin()
     assert courbes(fenetre)["P"][0] == ([0, 1, 2, 3], [1, 2, 3, 9])
-    assert fenetre.graphes._graphes["P"].vb.viewRange()[0] == pytest.approx([0.5, 1.5])
+    assert cadre(fenetre).vb.viewRange()[0] == pytest.approx([0.5, 1.5])

@@ -9,7 +9,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QFont, QPainter
 from pyqtgraph.graphicsItems.LegendItem import ItemSample
 
-from .configurations import PAR_CAPTEUR, PAR_FICHIER, Configuration
+from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
 from .donnees import TEMPS
 from .style import COULEURS, ENCRE, ENCRE_CLAIRE, FOND, TRAITS, Attribution, style_unique
 
@@ -87,14 +87,17 @@ def preparer(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 class ZoneGraphes(pg.GraphicsLayoutWidget):
+    """Affiche une liste de graphes. Un graphe peut occuper plusieurs cadres empilés."""
+
     def __init__(self):
         super().__init__()
-        self._graphes: dict[str, pg.PlotItem] = {}
-        self._courbes: dict[str, list[Courbe]] = {}
-        self._contexte = None
+        # Un cadre est repéré par (nom du graphe, axe X, disposition, capteur ou fichier).
+        self._cadres: dict[tuple, pg.PlotItem] = {}
+        self._courbes: dict[tuple, list[Courbe]] = {}
         self._numeros_fichiers = Attribution()
-        self._numeros_capteurs = Attribution()
-        self._numeros_couples = Attribution()
+        self._numeros_capteurs: dict[str, Attribution] = {}
+        self._numeros_couples: dict[str, Attribution] = {}
+        self._limites = None
         self._survol = None
         self._proxy = pg.SignalProxy(
             self.scene().sigMouseMoved, rateLimit=40, slot=lambda args: self._survoler(args[0])
@@ -102,116 +105,132 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
 
     # ------------------------------------------------------------------ tracé
 
-    def tracer(self, config: Configuration, donnees: dict[str, dict[str, np.ndarray]]) -> list[str]:
-        """Trace la configuration et renvoie les couples fichier / capteur impossibles."""
-        courbes, manquants = [], []
-        for capteur in config.y:
-            for fichier in config.fichiers:
-                colonnes = donnees[fichier]
-                if capteur not in colonnes or config.x not in colonnes:
-                    manquants.append(f"{fichier} / {capteur}")
-                    continue
-                x, y = preparer(colonnes[config.x], colonnes[capteur])
-                if not np.isfinite(y).any():
-                    manquants.append(f"{fichier} / {capteur}")
-                    continue
-                croissant = config.x == TEMPS and bool(np.all(np.diff(x) >= 0))
-                courbes.append(Courbe(fichier, capteur, x, y, croissant))
+    def tracer(
+        self,
+        graphes: list[Graphe],
+        fichiers: list[str],
+        donnees: dict[str, dict[str, np.ndarray]],
+        limites=None,
+    ) -> list[str]:
+        """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
-        self._numeros_fichiers.mettre_a_jour(config.fichiers)
-        self._numeros_capteurs.mettre_a_jour(config.y)
-        self._numeros_couples.mettre_a_jour([(f, c) for c in config.y for f in config.fichiers])
-
-        groupes: dict[str, list[Courbe]] = {}
-        for c in courbes:
-            cle = {PAR_CAPTEUR: c.capteur, PAR_FICHIER: c.fichier}.get(config.disposition, "")
-            groupes.setdefault(cle, []).append(c)
-        if config.disposition == PAR_FICHIER:
-            groupes = {f: groupes[f] for f in config.fichiers if f in groupes}
-
-        contexte = (config.disposition, config.x)
-        zooms = self._lire_zooms() if contexte == self._contexte else {}
-        self._contexte = contexte
-        self._reconstruire(config, groupes)
-        self._restaurer_zooms(zooms)
-        return manquants
-
-    def _reconstruire(self, config: Configuration, groupes: dict[str, list[Courbe]]) -> None:
-        self._survol = None
+        Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
+        """
+        zooms = self._lire_zooms() if limites == self._limites else {}
+        self._limites = limites
+        self._numeros_fichiers.mettre_a_jour(fichiers)
+        self._effacer_survol()
         self.clear()
-        self._graphes, self._courbes = {}, groupes
-        self.setMinimumHeight(HAUTEUR_MIN * len(groupes))
-        premier = None
-        for ligne, (cle, courbes) in enumerate(groupes.items()):
-            graphe = self.addPlot(row=ligne, col=0)
-            self._graphes[cle] = graphe
-            capteurs = list(dict.fromkeys(c.capteur for c in courbes))
-            titre_y = capteurs[0] if len(capteurs) == 1 else ""
-            self._habiller(graphe, config.x, titre_y)
-            if config.disposition == PAR_FICHIER:
-                graphe.setTitle(html.escape(cle), color=ENCRE, size="10pt")
+        self._cadres, self._courbes = {}, {}
+        manquants = []
+        for graphe in graphes:
+            nom = graphe.nom
+            couples = [(f, c) for c in graphe.y for f in fichiers]
+            self._numeros_capteurs.setdefault(nom, Attribution()).mettre_a_jour(graphe.y)
+            self._numeros_couples.setdefault(nom, Attribution()).mettre_a_jour(couples)
+            groupes, absents = self._grouper(graphe, fichiers, donnees)
+            manquants += absents
+            self._ajouter_graphe(graphe, groupes, len(fichiers))
+        self.setMinimumHeight(HAUTEUR_MIN * len(self._cadres))
+        self._lier_axes()
+        self._restaurer_zooms(zooms)
+        return list(dict.fromkeys(manquants))
 
-            legende = graphe.addLegend(
-                offset=(-10, 10), brush=(255, 255, 255, 215), labelTextColor=ENCRE
+    def _grouper(self, graphe: Graphe, fichiers: list[str], donnees):
+        """Répartit les courbes par cadre."""
+        groupes: dict[str, list[Courbe]] = {}
+        manquants = []
+        if graphe.disposition == PAR_FICHIER:
+            couples = [(f, c) for f in fichiers for c in graphe.y]
+        else:
+            couples = [(f, c) for c in graphe.y for f in fichiers]
+        for fichier, capteur in couples:
+            colonnes = donnees[fichier]
+            x, y = colonnes.get(graphe.x), colonnes.get(capteur)
+            if x is not None and y is not None:
+                x, y = preparer(x, y)
+            if x is None or y is None or not np.isfinite(y).any():
+                manquants.append(f"{fichier} / {capteur}")
+                continue
+            croissant = graphe.x == TEMPS and bool(np.all(np.diff(x) >= 0))
+            cle = {PAR_CAPTEUR: capteur, PAR_FICHIER: fichier}.get(graphe.disposition, "")
+            groupes.setdefault(cle, []).append(Courbe(fichier, capteur, x, y, croissant))
+        return groupes, manquants
+
+    def _ajouter_graphe(self, graphe: Graphe, groupes: dict[str, list[Courbe]], nb: int) -> None:
+        for rang, (sous_cle, courbes) in enumerate(groupes.items()):
+            cadre = self.addPlot(row=len(self._cadres), col=0)
+            cle = (graphe.nom, graphe.x, graphe.disposition, sous_cle)
+            self._cadres[cle], self._courbes[cle] = cadre, courbes
+
+            capteurs = list(dict.fromkeys(c.capteur for c in courbes))
+            self._habiller(cadre, graphe.x, capteurs[0] if len(capteurs) == 1 else "")
+            par_fichier = graphe.disposition == PAR_FICHIER
+            titres = [graphe.nom] if rang == 0 and graphe.nom else []
+            titres += [sous_cle] if par_fichier else []
+            if titres:
+                cadre.setTitle(html.escape(" · ".join(titres)), color=ENCRE, size="10pt")
+
+            legende = cadre.addLegend(
+                offset=(-10, 10), brush=(255, 255, 255, 140), labelTextColor=ENCRE
             )
             for c in courbes:
-                self._ajouter_courbe(graphe, c, config)
-            # Un seul élément : son nom reste affiché, sauf si le titre le donne déjà.
-            legende.setVisible(len(courbes) > 1 or config.disposition != PAR_FICHIER)
+                self._ajouter_courbe(cadre, c, graphe, nb)
+            # Une seule courbe : son nom reste affiché, sauf si le titre et l'axe suffisent.
+            legende.setVisible(len(courbes) > 1 or not par_fichier)
 
-            if premier is None:
-                premier = graphe
-            else:
-                graphe.setXLink(premier)
-        self._aligner_axes()
-
-    def _habiller(self, graphe: pg.PlotItem, titre_x: str, titre_y: str) -> None:
-        graphe.showGrid(x=True, y=True, alpha=0.15)
-        graphe.setMenuEnabled(False)
+    def _habiller(self, cadre: pg.PlotItem, titre_x: str, titre_y: str) -> None:
+        cadre.showGrid(x=True, y=True, alpha=0.15)
+        cadre.setMenuEnabled(False)
         for cote, titre in (("bottom", titre_x), ("left", titre_y)):
-            axe = graphe.getAxis(cote)
+            axe = cadre.getAxis(cote)
             axe.enableAutoSIPrefix(False)  # garder les unités du fichier
             axe.setTextPen(ENCRE_CLAIRE)
             if titre:
                 axe.setLabel(html.escape(titre), color=ENCRE)
 
-    def _aligner_axes(self) -> None:
-        """Même largeur d'axe Y partout, pour que les graphes empilés soient alignés."""
-        if len(self._graphes) > 1:
-            for graphe in self._graphes.values():
-                graphe.getAxis("left").setWidth(70)
+    def _lier_axes(self) -> None:
+        """Zoom commun pour les cadres de même axe X, et axes Y alignés."""
+        premiers: dict[str, pg.PlotItem] = {}
+        for (_, x, _, _), cadre in self._cadres.items():
+            if x in premiers:
+                cadre.setXLink(premiers[x])
+            premiers.setdefault(x, cadre)
+            if len(self._cadres) > 1:
+                cadre.getAxis("left").setWidth(70)
 
-    def _style(self, c: Courbe, config: Configuration):
-        nf, nc = self._numeros_fichiers[c.fichier], self._numeros_capteurs[c.capteur]
-        if config.disposition == PAR_CAPTEUR:
+    def _style(self, c: Courbe, graphe: Graphe, nb_fichiers: int):
+        nf = self._numeros_fichiers[c.fichier]
+        nc = self._numeros_capteurs[graphe.nom][c.capteur]
+        if graphe.disposition == PAR_CAPTEUR:
             return style_unique(nf)
-        if config.disposition == PAR_FICHIER or len(config.fichiers) == 1:
+        if graphe.disposition == PAR_FICHIER or nb_fichiers == 1:
             return style_unique(nc)
-        if len(config.y) == 1:
+        if len(graphe.y) == 1:
             return style_unique(nf)
         if nf < len(COULEURS) and nc < len(TRAITS):
             return COULEURS[nf], TRAITS[nc]  # couleur = fichier, trait = capteur
-        return style_unique(self._numeros_couples[c.fichier, c.capteur])
+        return style_unique(self._numeros_couples[graphe.nom][c.fichier, c.capteur])
 
-    def _nom(self, c: Courbe, config: Configuration) -> str:
+    def _nom(self, c: Courbe, graphe: Graphe) -> str:
         fichier = c.fichier.rsplit(".", 1)[0]
-        if config.disposition == PAR_FICHIER:
+        if graphe.disposition == PAR_FICHIER:
             return c.capteur
-        if config.disposition == PAR_CAPTEUR or len(config.y) == 1:
+        if graphe.disposition == PAR_CAPTEUR or len(graphe.y) == 1:
             return fichier  # le capteur est déjà le titre de l'axe Y
         return f"{fichier} · {c.capteur}"
 
-    def _ajouter_courbe(self, graphe: pg.PlotItem, c: Courbe, config: Configuration) -> None:
-        couleur, trait = self._style(c, config)
-        nom = html.escape(self._nom(c, config))
-        if config.points:
+    def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int) -> None:
+        couleur, trait = self._style(c, graphe, nb)
+        nom = html.escape(self._nom(c, graphe))
+        if graphe.points:
             c.element = NuagePoints(c.x, c.y, couleur)
-            graphe.addItem(c.element)
-            graphe.legend.addItem(LegendePoint(c.element), nom)
+            cadre.addItem(c.element)
+            cadre.legend.addItem(LegendePoint(c.element), nom)
             return
         epaisseur = 1 if len(c.x) > SEUIL_TRAIT_FIN else 2
         stylo = pg.mkPen(couleur, width=epaisseur, style=trait)
-        c.element = graphe.plot(c.x, c.y, name=nom, connect="finite", pen=stylo)
+        c.element = cadre.plot(c.x, c.y, name=nom, connect="finite", pen=stylo)
         if c.x_croissant:
             # Affichage fluide des gros fichiers, sans perdre les pics.
             c.element.setClipToView(True)
@@ -222,36 +241,40 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def _lire_zooms(self) -> dict:
         """Zooms choisis à la main, à conserver quand la sélection change."""
         return {
-            cle: (g.vb.viewRange(), g.vb.autoRangeEnabled()) for cle, g in self._graphes.items()
+            cle: (cadre.vb.viewRange(), cadre.vb.autoRangeEnabled())
+            for cle, cadre in self._cadres.items()
         }
 
     def _restaurer_zooms(self, zooms: dict) -> None:
-        # L'axe X est commun à tous les graphes : n'importe quel ancien zoom convient.
-        for (plage_x, _), (auto_x, _) in list(zooms.values())[:1]:
-            if not auto_x and self._graphes:
-                next(iter(self._graphes.values())).setXRange(*plage_x, padding=0)
-        for cle, ((_, plage_y), (_, auto_y)) in zooms.items():
-            if not auto_y and cle in self._graphes:
-                self._graphes[cle].setYRange(*plage_y, padding=0)
+        plages_x = {
+            cle[1]: plage_x for cle, ((plage_x, _), (auto_x, _)) in zooms.items() if not auto_x
+        }
+        for cle, cadre in self._cadres.items():
+            if cle[1] in plages_x:
+                cadre.setXRange(*plages_x[cle[1]], padding=0)
+            if cle in zooms:
+                (_, plage_y), (_, auto_y) = zooms[cle]
+                if not auto_y:
+                    cadre.setYRange(*plage_y, padding=0)
 
     def vue_complete(self) -> None:
-        for graphe in self._graphes.values():
-            graphe.enableAutoRange()
+        for cadre in self._cadres.values():
+            cadre.enableAutoRange()
 
     # ----------------------------------------------------------------- survol
 
     def _survoler(self, position: QPointF) -> None:
         """Affiche les valeurs du point le plus proche de la souris."""
         self._effacer_survol()
-        for cle, graphe in self._graphes.items():
-            if graphe.vb.sceneBoundingRect().contains(position):
+        for cle, cadre in self._cadres.items():
+            if cadre.vb.sceneBoundingRect().contains(position):
                 candidates = [c for c in self._courbes[cle] if c.element.isVisible()]
-                self._montrer_plus_proche(graphe, candidates, position)
+                self._montrer_plus_proche(cadre, cle[1], candidates, position)
                 return
 
-    def _montrer_plus_proche(self, graphe, courbes: list[Courbe], position: QPointF) -> None:
-        souris = graphe.vb.mapSceneToView(position)
-        dx, dy = graphe.vb.viewPixelSize()
+    def _montrer_plus_proche(self, cadre, nom_x: str, courbes: list[Courbe], position) -> None:
+        souris = cadre.vb.mapSceneToView(position)
+        dx, dy = cadre.vb.viewPixelSize()
         if not dx or not dy:
             return
         meilleur, distance_min = None, RAYON_SURVOL**2
@@ -271,9 +294,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return
         c, i = meilleur
         x, y = float(c.x[i]), float(c.y[i])
-        (x0, x1), (y0, y1) = graphe.vb.viewRange()
+        (x0, x1), (y0, y1) = cadre.vb.viewRange()
         texte = pg.TextItem(
-            f"{c.fichier}\n{c.capteur} = {y:.6g}\n{self._contexte[1]} = {x:.6g}",
+            f"{c.fichier}\n{c.capteur} = {y:.6g}\n{nom_x} = {x:.6g}",
             color=ENCRE, fill=pg.mkBrush(255, 255, 255, 235), border=pg.mkPen("#c8c8c8"),
             anchor=(1.05 if x > (x0 + x1) / 2 else -0.05, -0.1 if y > (y0 + y1) / 2 else 1.1),
         )  # fmt: skip
@@ -285,14 +308,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         )
         repere.setZValue(99)
         for element in (repere, texte):
-            graphe.vb.addItem(element, ignoreBounds=True)
-        self._survol = (graphe, repere, texte)
+            cadre.vb.addItem(element, ignoreBounds=True)
+        self._survol = (cadre, repere, texte)
 
     def _effacer_survol(self) -> None:
         if self._survol:
-            graphe, *elements = self._survol
+            cadre, *elements = self._survol
             for element in elements:
-                graphe.vb.removeItem(element)
+                cadre.vb.removeItem(element)
             self._survol = None
 
     def leaveEvent(self, evenement) -> None:

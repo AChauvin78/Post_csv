@@ -3,8 +3,9 @@ import os
 import numpy as np
 import pytest
 
-from post_csv.configurations import NOM_FICHIER, Configuration, Configurations
+from post_csv.configurations import NOM_FICHIER, Configuration, Configurations, Graphe
 from post_csv.donnees import TEMPS, DossierCsv, charger_csv
+from post_csv.reperes import Limite, instant, lire_repere
 from post_csv.style import Attribution
 
 
@@ -66,9 +67,52 @@ def test_actualisation(tmp_path):
     assert dossier.fichiers == ["b.CSV"]
 
 
+@pytest.mark.parametrize(
+    "texte, attendu",
+    [
+        ("Fichier,Temps\nessai1.csv,1.5\nessai2.csv,2\n", {"essai1.csv": 1.5, "essai2.csv": 2}),
+        ("essai1;1,5\nESSAI2;2\nautre;9\n", {"essai1.csv": 1.5, "essai2.csv": 2}),
+        ("Fichier;Temps\nessai1;12,5\n", {"essai1.csv": 12.5}),
+        ("essai1,essai2\n1.5,2\n", {"essai1.csv": 1.5, "essai2.csv": 2}),
+        ("12.5\n", {"essai1.csv": 12.5, "essai2.csv": 12.5}),
+        ("12,5", {"essai1.csv": 12.5, "essai2.csv": 12.5}),
+        ("Temps (s)\n12,5\n", {"essai1.csv": 12.5, "essai2.csv": 12.5}),
+        ("Temps,Commentaire\n12.5,ouverture\n", {"essai1.csv": 12.5, "essai2.csv": 12.5}),
+    ],
+)
+def test_formats_de_reperes(tmp_path, texte, attendu):
+    chemin = ecrire(tmp_path / "H0.csv", texte)
+    assert lire_repere(chemin, ["essai1.csv", "essai2.csv"]) == attendu
+
+
+def test_repere_ambigu(tmp_path):
+    with pytest.raises(ValueError):
+        lire_repere(ecrire(tmp_path / "H0.csv", "t\n1\n2\n"), ["essai1.csv"])
+
+
+def test_reperes_du_dossier(tmp_path):
+    ecrire(tmp_path / "essai.csv", "t,A\n0,1\n")
+    ecrire(tmp_path / "H10.csv", "essai,10\n")
+    ecrire(tmp_path / "h2.csv", "essai,2\n")
+    ecrire(tmp_path / "H3.csv", "x\ny\n")
+    dossier = DossierCsv(tmp_path)
+    assert dossier.fichiers == ["essai.csv"]
+    assert dossier.capteurs == ["A"]
+    assert list(dossier.reperes) == ["H2", "H10"]
+    assert list(dossier.erreurs_reperes) == ["H3.csv"]
+    assert instant(Limite("H10", -1.5), "essai.csv", dossier.reperes, 0) == 8.5
+    assert instant(Limite("H10"), "inconnu.csv", dossier.reperes, 0) is None
+    assert instant(Limite("fixe", 4), "essai.csv", dossier.reperes, 0) == 4
+    ecrire(tmp_path / "h2.csv", "essai,2.25\n")
+    assert dossier.a_change()
+    dossier.actualiser()
+    assert dossier.reperes["H2"] == {"essai.csv": 2.25}
+
+
 def test_configurations(tmp_path):
     configs = Configurations(tmp_path)
-    c = Configuration(["é.csv"], x="Débit", y=["P"], disposition="superpose", points=True)
+    graphes = [Graphe("g1", x="Débit", y=["P"], disposition="superpose", points=True), Graphe("g2")]
+    c = Configuration(graphes, ["é.csv"], Limite("H0", -1), Limite("fixe", 8))
     configs.enregistrer("Été", c)
     configs.enregistrer("b", Configuration())
     relu = Configurations(tmp_path)
@@ -80,6 +124,17 @@ def test_configurations(tmp_path):
     (tmp_path / NOM_FICHIER).write_text("{abîmé", encoding="utf-8")
     with pytest.raises(ValueError):
         Configurations(tmp_path)
+
+
+def test_configuration_de_la_premiere_version(tmp_path):
+    ecrire(
+        tmp_path / NOM_FICHIER,
+        '{"c": {"fichiers": ["a.csv"], "x": "Q", "y": ["P"],'
+        ' "disposition": "superpose", "points": true}}',
+    )
+    assert Configurations(tmp_path)["c"] == Configuration(
+        [Graphe("c", "Q", ["P"], "superpose", True)], ["a.csv"]
+    )
 
 
 def test_couleurs_stables():

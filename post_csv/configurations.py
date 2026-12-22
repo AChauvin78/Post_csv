@@ -1,4 +1,4 @@
-"""Configurations enregistrées : un groupe de fichiers et les réglages du tracé.
+"""Configurations enregistrées : une liste de graphes, des fichiers et des limites de temps.
 
 Elles sont stockées en JSON dans le dossier de travail, et suivent donc les données
 si le dossier est copié ou partagé.
@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .donnees import TEMPS
+from .reperes import Limite
 
 NOM_FICHIER = "post_csv_configurations.json"
 
@@ -19,12 +20,33 @@ SUPERPOSE = "superpose"
 
 
 @dataclass
-class Configuration:
-    fichiers: list[str] = field(default_factory=list)
+class Graphe:
+    nom: str = ""
     x: str = TEMPS
     y: list[str] = field(default_factory=list)
     disposition: str = PAR_CAPTEUR
     points: bool = False
+
+
+@dataclass
+class Configuration:
+    graphes: list[Graphe] = field(default_factory=list)
+    fichiers: list[str] = field(default_factory=list)
+    debut: Limite = field(default_factory=Limite)
+    fin: Limite = field(default_factory=Limite)
+
+
+def _depuis_json(nom: str, contenu: dict) -> Configuration:
+    if "graphes" not in contenu:
+        # Première version de l'outil : une configuration était un seul graphe.
+        fichiers = contenu.pop("fichiers")
+        return Configuration([Graphe(nom, **contenu)], fichiers)
+    return Configuration(
+        graphes=[Graphe(**g) for g in contenu["graphes"]],
+        fichiers=contenu["fichiers"],
+        debut=Limite(**contenu["debut"]),
+        fin=Limite(**contenu["fin"]),
+    )
 
 
 class Configurations:
@@ -34,8 +56,8 @@ class Configurations:
         if self.chemin.exists():
             try:
                 contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
-                self._toutes = {nom: Configuration(**c) for nom, c in contenu.items()}
-            except (AttributeError, TypeError, ValueError) as e:
+                self._toutes = {nom: _depuis_json(nom, c) for nom, c in contenu.items()}
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
                 raise ValueError(f"{self.chemin.name} est illisible : {e}") from e
 
     @property

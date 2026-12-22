@@ -1,28 +1,129 @@
 {
-  "Pompe neuve, temporel": {
+  "Pompe neuve, essai complet": {
+    "graphes": [
+      {
+        "nom": "Débit et pression de sortie",
+        "x": "Temps (s)",
+        "y": [
+          "Débit (m3/h)",
+          "Pression sortie (bar)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Régime et vibrations",
+        "x": "Temps (s)",
+        "y": [
+          "Régime (tr/min)",
+          "Vibrations (mm/s)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Température palier",
+        "x": "Temps (s)",
+        "y": [
+          "Température palier (°C)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Caractéristique de la pompe",
+        "x": "Débit (m3/h)",
+        "y": [
+          "Pression sortie (bar)"
+        ],
+        "disposition": "superpose",
+        "points": true
+      },
+      {
+        "nom": "Vibrations selon le régime",
+        "x": "Régime (tr/min)",
+        "y": [
+          "Vibrations (mm/s)"
+        ],
+        "disposition": "superpose",
+        "points": true
+      }
+    ],
     "fichiers": [
       "pompe_neuve_2000rpm.csv",
       "pompe_neuve_2500rpm.csv",
       "pompe_neuve_3000rpm.csv"
     ],
-    "x": "Temps (s)",
-    "y": [
-      "Débit (m3/h)",
-      "Pression sortie (bar)"
-    ],
-    "disposition": "par_capteur",
-    "points": false
+    "debut": {
+      "repere": "",
+      "decalage": 0.0
+    },
+    "fin": {
+      "repere": "",
+      "decalage": 0.0
+    }
   },
-  "Neuve contre usée, courbe caractéristique": {
+  "Neuve contre usée, fermeture de vanne": {
+    "graphes": [
+      {
+        "nom": "Débit et pression de sortie",
+        "x": "Temps (s)",
+        "y": [
+          "Débit (m3/h)",
+          "Pression sortie (bar)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Régime et vibrations",
+        "x": "Temps (s)",
+        "y": [
+          "Régime (tr/min)",
+          "Vibrations (mm/s)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Température palier",
+        "x": "Temps (s)",
+        "y": [
+          "Température palier (°C)"
+        ],
+        "disposition": "par_capteur",
+        "points": false
+      },
+      {
+        "nom": "Caractéristique de la pompe",
+        "x": "Débit (m3/h)",
+        "y": [
+          "Pression sortie (bar)"
+        ],
+        "disposition": "superpose",
+        "points": true
+      },
+      {
+        "nom": "Vibrations selon le régime",
+        "x": "Régime (tr/min)",
+        "y": [
+          "Vibrations (mm/s)"
+        ],
+        "disposition": "superpose",
+        "points": true
+      }
+    ],
     "fichiers": [
       "pompe_neuve_3000rpm.csv",
       "pompe_usee_3000rpm.csv"
     ],
-    "x": "Débit (m3/h)",
-    "y": [
-      "Pression sortie (bar)"
-    ],
-    "disposition": "superpose",
-    "points": true
+    "debut": {
+      "repere": "H1",
+      "decalage": -2
+    },
+    "fin": {
+      "repere": "H2",
+      "decalage": 0.0
+    }
   }
 }

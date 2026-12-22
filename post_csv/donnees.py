@@ -1,40 +1,19 @@
 """Lecture des fichiers CSV d'un dossier de travail (aucune dépendance graphique)."""
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from .donnees_format import detecter_format
+from .reperes import est_un_repere, lire_repere
+
 # Nom commun donné à la première colonne, quel que soit son titre dans le fichier.
 TEMPS = "Temps (s)"
 
 
-@dataclass(frozen=True)
-class Format:
-    encodage: str
-    separateur: str
-
-
-def _detecter_format(chemin: Path) -> Format:
-    """Déduit l'encodage et le séparateur (virgule, point-virgule ou tabulation)."""
-    encodage = "utf-8-sig"
-    try:
-        with open(chemin, encoding=encodage) as f:
-            entete = f.readline()
-            while f.read(1 << 20):  # un accent mal encodé peut être loin dans le fichier
-                pass
-    except UnicodeDecodeError:
-        encodage = "cp1252"  # export Excel français classique
-        with open(chemin, encoding=encodage, errors="replace") as f:
-            entete = f.readline()
-    if not entete.strip():
-        raise ValueError("fichier vide ou sans ligne de titres")
-    return Format(encodage, max(";\t,", key=entete.count))
-
-
 def _lire(chemin: Path, nb_lignes: int | None = None) -> pd.DataFrame:
-    fmt = _detecter_format(chemin)
+    fmt = detecter_format(chemin)
     table = pd.read_csv(
         chemin,
         sep=fmt.separateur,
@@ -73,6 +52,8 @@ class DossierCsv:
         self.dossier = Path(dossier)
         self.capteurs_par_fichier: dict[str, list[str]] = {}
         self.erreurs: dict[str, str] = {}
+        self.reperes: dict[str, dict[str, float]] = {}  # {"H0": {fichier: temps}}
+        self.erreurs_reperes: dict[str, str] = {}
         self._signatures: dict[str, tuple] = {}
         self._cache: dict[str, tuple[tuple, dict[str, np.ndarray]]] = {}
         self.actualiser()
@@ -95,6 +76,8 @@ class DossierCsv:
         nouvelles = self._lister()
         capteurs, erreurs = {}, {}
         for nom, signature in nouvelles.items():
+            if est_un_repere(nom):
+                continue
             connu = self._signatures.get(nom) == signature and nom not in self.erreurs
             if connu:
                 capteurs[nom] = self.capteurs_par_fichier[nom]
@@ -107,6 +90,15 @@ class DossierCsv:
                 erreurs[nom] = str(e)
         self._signatures, self.capteurs_par_fichier, self.erreurs = nouvelles, capteurs, erreurs
         self._cache = {n: v for n, v in self._cache.items() if n in nouvelles}
+        self._lire_reperes([nom for nom in nouvelles if est_un_repere(nom)])
+
+    def _lire_reperes(self, noms: list[str]) -> None:
+        self.reperes, self.erreurs_reperes = {}, {}
+        for nom in sorted(noms, key=lambda n: int(n[1:-4])):
+            try:
+                self.reperes[nom[:-4].upper()] = lire_repere(self.dossier / nom, self.fichiers)
+            except (OSError, ValueError) as e:
+                self.erreurs_reperes[nom] = str(e)
 
     @property
     def fichiers(self) -> list[str]:
