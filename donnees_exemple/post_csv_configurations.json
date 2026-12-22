@@ -1,0 +1,28 @@
+{
+  "Pompe neuve, temporel": {
+    "fichiers": [
+      "pompe_neuve_2000rpm.csv",
+      "pompe_neuve_2500rpm.csv",
+      "pompe_neuve_3000rpm.csv"
+    ],
+    "x": "Temps (s)",
+    "y": [
+      "Débit (m3/h)",
+      "Pression sortie (bar)"
+    ],
+    "disposition": "par_capteur",
+    "points": false
+  },
+  "Neuve contre usée, courbe caractéristique": {
+    "fichiers": [
+      "pompe_neuve_3000rpm.csv",
+      "pompe_usee_3000rpm.csv"
+    ],
+    "x": "Débit (m3/h)",
+    "y": [
+      "Pression sortie (bar)"
+    ],
+    "disposition": "superpose",
+    "points": true
+  }
+}
