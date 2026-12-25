@@ -180,7 +180,8 @@ class EditionCalcules(QDialog):
             texte += f"\nExemple, {f} : " + (
                 f"de {cles.mini:.5g} à {cles.maxi:.5g}, moyenne {cles.moyenne:.5g}."
                 if cles
-                else "aucune valeur, le calcul est impossible ou les capteurs ne sont pas mesurés aux mêmes instants."
+                else "aucune valeur, le calcul est impossible ou les capteurs ne sont pas "
+                "mesurés aux mêmes instants."
             )
         return texte
 

@@ -1,4 +1,7 @@
-"""Garde-fous : un test qui boucle s'arrête avant de saturer la mémoire du PC."""
+"""Fenêtre à piloter, jamais affichée à l'écran, et garde-fous.
+
+Un test qui boucle s'arrête avant de saturer la mémoire du PC.
+"""
 
 import ctypes
 import faulthandler
@@ -8,6 +11,13 @@ import threading
 import time
 
 import pytest
+
+import post_csv  # noqa: F401  (à importer avant PySide6)
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QApplication
+
+from pilotage import cocher
+from post_csv.fenetre import FenetrePrincipale
 
 MEMOIRE_MAX_MO = 2500
 DUREE_MAX_S = 60  # par test
@@ -53,3 +63,37 @@ def _duree_limitee():
     faulthandler.dump_traceback_later(DUREE_MAX_S, exit=True, file=sys.__stderr__)
     yield
     faulthandler.cancel_dump_traceback_later()
+
+
+@pytest.fixture
+def fenetre(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    donnees = tmp_path / "essais"
+    donnees.mkdir()
+    (donnees / "a.csv").write_text("t,P,Q\n0,1,10\n1,2,20\n2,3,30\n")
+    (donnees / "b.csv").write_text("t,P,R\n0,4,1\n1,5,2\n2,6,3\n")
+    (donnees / "H0.csv").write_text("a,1\nb,2\n")
+    (donnees / "H1.csv").write_text("a,2\n")
+    reglages = QSettings(str(tmp_path / "reglages.ini"), QSettings.Format.IniFormat)
+    f = FenetrePrincipale(donnees, reglages)
+    f.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    f.show()
+    f.onglets.setCurrentIndex(1)  # « Composer »
+    app.processEvents()
+    yield f
+    f.close()
+
+
+@pytest.fixture
+def famille(fenetre):
+    """Quatre essais e1 à e4 (P = numéro + temps), décalés selon H0, cochés et recalés."""
+    dossier = fenetre.dossier.dossier
+    for n in range(1, 5):
+        lignes = [f"{t + n},{n + t},{10 * n}" for t in range(5)]
+        (dossier / f"e{n}.csv").write_text("\n".join(["t,P,Q", *lignes]))
+    (dossier / "H0.csv").write_text("\n".join(f"e{n},{n}" for n in range(1, 5)))
+    fenetre.actualiser()
+    fenetre.origine.setCurrentIndex(fenetre.origine.findData("H0"))
+    cocher(fenetre.liste_fichiers, *(f"e{n}.csv" for n in range(1, 5)))
+    cocher(fenetre.liste_y, "P")
+    return fenetre
