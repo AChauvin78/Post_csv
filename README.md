@@ -42,7 +42,10 @@ Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les es
 - **Créer** : cocher les fichiers, puis « Enregistrer le groupe… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
 - **Mettre à jour** : le choisir, cocher ou décocher des fichiers, puis l'enregistrer sous le même nom. Un nouveau CSV n'est pas ajouté tout seul.
 
-- **Comparer…** : afficher plusieurs groupes ensemble, par exemple la machine 1 et la machine 2, avec une famille de couleurs par groupe (des bleus, des ocres, des verts…) et une nuance par fichier. Un clic sur le nom du groupe dans la légende le masque en entier, un clic sur un fichier ne masque que lui. Un fichier présent dans deux groupes prend la couleur du premier. Pour revenir à des couleurs sans lien avec les groupes, choisir un seul groupe dans la liste.
+- **Comparer…** : cocher ce qu'on veut voir ensemble, sans rien enregistrer.
+  - Des fichiers seuls, pour une vérification rapide entre deux essais. Le filtre aide à les trouver, et aucun groupe n'est nécessaire.
+  - Un fichier face à un groupe, par exemple un essai et toute la machine 1. Il a sa propre couleur et passe devant, même s'il fait partie du groupe.
+  - Plusieurs groupes, par exemple la machine 1 et la machine 2, avec une famille de couleurs par groupe (des bleus, des ocres, des verts…) et une nuance par fichier. Un clic sur le nom du groupe dans la légende le masque en entier, un clic sur un fichier ne masque que lui. Un fichier présent dans deux groupes prend la couleur du premier. Pour revenir à des couleurs sans lien avec les groupes, choisir un seul groupe dans la liste.
 
 ### Mettre un essai ou une machine en rouge
 

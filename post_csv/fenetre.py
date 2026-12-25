@@ -50,7 +50,7 @@ from .configurations import (
     Groupes,
 )
 from .donnees import TEMPS, DossierCsv
-from .graphes import ZoneGraphes
+from .graphes import ZoneGraphes, sans_extension
 from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
 from .style import ROUGE, habiller
@@ -276,31 +276,54 @@ class ChoixLimite(QWidget):
         self.decalage.blockSignals(False)
 
 
-class ChoixGroupes(QDialog):
-    """Groupes de fichiers à comparer, avec une famille de couleurs chacun."""
+class ChoixComparaison(QDialog):
+    """Groupes et fichiers seuls à afficher ensemble, sans rien enregistrer."""
 
-    def __init__(self, parent: QWidget, groupes: list[str], coches: list[str]):
+    def __init__(
+        self,
+        parent: QWidget,
+        groupes: list[str],
+        fichiers: list[str],
+        groupes_coches: list[str],
+        fichiers_coches: list[str],
+    ):
         super().__init__(parent)
-        self.setWindowTitle("Comparer des groupes")
-        self.resize(380, 420)
-        explication = QLabel(
-            "Coche les fichiers de tous ces groupes. Chaque groupe a sa famille de couleurs, "
-            "et chaque fichier sa nuance."
-        )
-        explication.setWordWrap(True)
-        self.liste = ListeACocher("Filtrer les groupes")
-        self.liste.remplir(groupes, coches)
+        self.setWindowTitle("Comparer")
+        self.resize(440, 620 if groupes else 460)
+        self.fichiers = ListeACocher("Filtrer les fichiers")
+        self.fichiers.remplir(fichiers, fichiers_coches)
+        self.groupes = ListeACocher("Filtrer les groupes")
+        self.groupes.remplir(groupes, groupes_coches)
+        # Un filtre peut masquer des éléments cochés : le choix reste écrit en toutes lettres.
+        self.resume = QLabel(wordWrap=True)
+        self.resume.setObjectName("aide")
         boutons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         boutons.accepted.connect(self.accept)
         boutons.rejected.connect(self.reject)
-        comparer = boutons.button(QDialogButtonBox.StandardButton.Ok)
-        comparer.setText("Comparer")
+        self.valider = boutons.button(QDialogButtonBox.StandardButton.Ok)
+        self.valider.setText("Comparer")
         boutons.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
-        self.liste.modifiee.connect(lambda: comparer.setEnabled(bool(self.liste.coches())))
-        comparer.setEnabled(bool(coches))
-        colonne(self, explication, self.liste, boutons)
+        contenu = [titre("Fichiers"), self.fichiers]
+        if groupes:
+            contenu += [titre("Groupes"), self.groupes]
+        disposition = colonne(self, *contenu, self.resume, boutons).layout()
+        disposition.setStretchFactor(self.fichiers, 3)
+        if groupes:
+            disposition.setStretchFactor(self.groupes, 2)
+        for liste in (self.fichiers, self.groupes):
+            liste.modifiee.connect(self._resumer)
+        self._resumer()
+        self.fichiers.filtre.setFocus()
+
+    def _resumer(self) -> None:
+        noms = self.groupes.coches() + [sans_extension(f) for f in self.fichiers.coches()]
+        texte = ", ".join(noms[:6]) + (f" et {len(noms) - 6} de plus" if len(noms) > 6 else "")
+        self.resume.setText(
+            f"Choisis : {texte}" if noms else "Cocher les essais à comparer, avec ou sans groupe."
+        )
+        self.valider.setEnabled(bool(noms))
 
 
 class ChoixCapteurs(QDialog):
@@ -362,6 +385,7 @@ class FenetrePrincipale(QMainWindow):
         self.groupes: Groupes | None = None
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._compares: list[str] = []  # groupes comparés, une famille de couleurs chacun
+        self._seuls: list[str] = []  # fichiers choisis un par un dans « Comparer… »
         self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
         self._droite: set[str] = set()  # capteurs de « Composer » lus sur l'axe de droite
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
@@ -412,8 +436,10 @@ class FenetrePrincipale(QMainWindow):
         self.choix_groupe.setToolTip("Cocher d'un coup tous les fichiers d'un groupe")
         self.choix_groupe.activated.connect(self._choisir_groupe)
         self.bouton_comparer = habiller(QPushButton("Comparer…"), "comparer")
-        self.bouton_comparer.setToolTip("Afficher plusieurs groupes ensemble, une famille de couleurs par groupe")
-        self.bouton_comparer.clicked.connect(self._comparer_groupes)
+        self.bouton_comparer.setToolTip(
+            "Afficher ensemble des fichiers, des groupes ou les deux, sans rien enregistrer"
+        )
+        self.bouton_comparer.clicked.connect(self._choisir_comparaison)
         self.choix_groupe.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -707,9 +733,10 @@ class FenetrePrincipale(QMainWindow):
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
 
-        fichiers, compares, rouge = self._derniers_fichiers()
+        fichiers, compares, rouge, seuls = self._derniers_fichiers()
         self._rouge = tuple(rouge)
         self._compares = [g for g in compares if self.groupes and g in self.groupes]
+        self._seuls = [f for f in seuls if f in dossier.fichiers]
         self.liste_fichiers.remplir(dossier.fichiers, fichiers)
         self.debut.proposer(dossier.reperes)
         self.fin.proposer(dossier.reperes)
@@ -740,16 +767,20 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(self, "Enregistrement impossible", str(e))
             return []
 
-    def _derniers_fichiers(self) -> tuple[list[str], list[str], list[str]]:
-        """Fichiers cochés, groupes comparés et choix en rouge à la fermeture dans ce dossier."""
+    def _derniers_fichiers(self) -> tuple[list[str], list[str], list[str], list[str]]:
+        """Fichiers cochés, groupes comparés, choix en rouge et fichiers comparés seuls.
+
+        Tels qu'à la fermeture dans ce dossier.
+        """
         try:
             dossier, fichiers, *suite = json.loads(self.reglages.value("fichiers", ""))
         except (TypeError, ValueError):
-            return [], [], AUCUN_ROUGE
+            return [], [], AUCUN_ROUGE, []
         if dossier != str(self.dossier.dossier):
-            return [], [], AUCUN_ROUGE
-        compares = suite[0] if suite else []
-        return fichiers, compares, suite[1] if len(suite) > 1 else AUCUN_ROUGE
+            return [], [], AUCUN_ROUGE, []
+        # Une version plus ancienne a pu enregistrer moins d'éléments.
+        compares, rouge, seuls = [*suite, *[[], AUCUN_ROUGE, []][len(suite) :]]
+        return fichiers, compares, rouge, seuls
 
     def _proposer_origines(self, reperes: Iterable[str]) -> None:
         """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
@@ -855,6 +886,7 @@ class FenetrePrincipale(QMainWindow):
             "limites": (self.debut.valeur(), self.fin.valeur(), origine),
             "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
             "groupes": groupes or None,
+            "seuls": self._seuls if groupes else [],
             "rouges": self._fichiers_rouges(),
             "nom_rouge": nom if genre == GROUPE else nom.rsplit(".", 1)[0],
         }
@@ -867,7 +899,9 @@ class FenetrePrincipale(QMainWindow):
         if self.dossier:
             self.reglages.setValue(
                 "fichiers",
-                json.dumps([str(self.dossier.dossier), fichiers, self._compares, self._rouge]),
+                json.dumps(
+                    [str(self.dossier.dossier), fichiers, self._compares, self._rouge, self._seuls]
+                ),
             )
             self.reglages.setValue("origine", self.origine.currentData())
         if self.dossier and fichiers:
@@ -1029,31 +1063,43 @@ class FenetrePrincipale(QMainWindow):
         actuel = self._groupe_actuel()
         self.choix_groupe.setCurrentIndex(self.choix_groupe.findText(actuel) if actuel else -1)
         self.choix_groupe.setPlaceholderText(
-            "Comparaison : " + ", ".join(self._compares)
+            "Comparaison : " + ", ".join(self._comparaison())
             if self._compares
             else "Choisir un groupe de fichiers"
         )
         self.choix_groupe.setEnabled(self.choix_groupe.count() > 0)
-        self.bouton_comparer.setEnabled(self.choix_groupe.count() > 1)
+        self.bouton_comparer.setEnabled(bool(self.dossier) and len(self.dossier.fichiers) > 1)
         self.bouton_groupe.setEnabled(
             self.groupes is not None and bool(self.liste_fichiers.coches())
         )
         self.bouton_supprimer_groupe.setEnabled(bool(actuel))
 
-    def _comparer_groupes(self) -> None:
-        coches = self._compares or [g for g in [self._groupe_actuel()] if g]
-        choix = ChoixGroupes(self, self.groupes.noms, coches)
-        if choix.exec():
-            self.comparer(choix.liste.coches())
+    def _comparaison(self) -> list[str]:
+        """Noms des groupes comparés et des fichiers seuls face à eux ; vide sans groupe."""
+        return self._compares + [sans_extension(f) for f in self._seuls] if self._compares else []
 
-    def comparer(self, noms: list[str]) -> None:
-        """Coche les fichiers de ces groupes. Avec un seul, revient à une couleur par fichier."""
-        self._compares = noms if len(noms) > 1 else []
-        self._cocher_fichiers([f for g in noms for f in self.groupes[g]])
+    def _choisir_comparaison(self) -> None:
+        # Repartir de la comparaison affichée, mais pas d'une ancienne que l'on a quittée.
+        seuls = self._seuls
+        if not self._compares and set(seuls) != set(self.liste_fichiers.coches()):
+            seuls = []
+        groupes = self.groupes.noms if self.groupes else []
+        choix = ChoixComparaison(self, groupes, self.dossier.fichiers, self._compares, seuls)
+        if choix.exec():
+            self.comparer(choix.groupes.coches(), choix.fichiers.coches())
+
+    def comparer(self, groupes: list[str], seuls: Iterable[str] = ()) -> None:
+        """Coche ces groupes et ces fichiers, avec une famille de couleurs par élément.
+
+        Sans groupe, ou avec un groupe et rien d'autre, chaque fichier a simplement sa couleur.
+        """
+        self._seuls = list(seuls)
+        self._compares = groupes if len(groupes) + len(self._seuls) > 1 else []
+        self._cocher_fichiers([*(f for g in groupes for f in self.groupes[g]), *self._seuls])
 
     def _choisir_groupe(self) -> None:
         self._dernier_groupe = self.choix_groupe.currentText()
-        self._compares = []
+        self._compares, self._seuls = [], []
         self._cocher_fichiers(self.groupes[self._dernier_groupe])
 
     def _cocher_fichiers(self, fichiers: list[str]) -> None:
@@ -1487,7 +1533,7 @@ class FenetrePrincipale(QMainWindow):
         Renvoie ce sous-dossier, le nombre d'images et les graphes sans données.
         """
         graphes, fichiers = self._config().graphes, self.liste_fichiers.coches()
-        groupe = " + ".join(self._compares) or self._groupe_actuel() or f"{len(fichiers)} fichiers"
+        groupe = " + ".join(self._comparaison()) or self._groupe_actuel() or f"{len(fichiers)} fichiers"
         base = nom_de_fichier(f"{self.choix_config.currentText()} - {groupe}")
         dossier, n = parent / base, 2
         while dossier.exists():  # ne jamais écraser un export précédent

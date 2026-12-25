@@ -606,11 +606,10 @@ def test_comparer_des_groupes(fenetre, monkeypatch, tmp_path):
     f.enregistrer_groupe("M2")
 
     def accepter(dialogue):
-        assert dialogue.liste.coches() == ["M2"]
-        cocher(dialogue.liste, "M1", "M2")
+        cocher(dialogue.groupes, "M1", "M2")
         return True
 
-    monkeypatch.setattr("post_csv.fenetre.ChoixGroupes.exec", accepter)
+    monkeypatch.setattr("post_csv.fenetre.ChoixComparaison.exec", accepter)
     f.bouton_comparer.click()
     assert f.liste_fichiers.coches() == ["a.csv", "b.csv", "c.csv"]
     assert "M1, M2" in f.choix_groupe.placeholderText()
@@ -638,6 +637,66 @@ def test_comparer_des_groupes(fenetre, monkeypatch, tmp_path):
     f.choix_groupe.setCurrentText("M1")
     f.choix_groupe.activated.emit(f.choix_groupe.currentIndex())
     assert f._compares == [] and f.liste_fichiers.coches() == ["a.csv", "b.csv"]
+
+
+def test_comparer_des_fichiers(fenetre, monkeypatch, tmp_path):
+    f = fenetre
+    d = f.dossier.dossier
+    (d / "c.csv").write_text("t,P\n0,7\n1,8\n")
+    (d / "d.csv").write_text("t,P\n0,9\n1,9\n")
+    f.actualiser()
+    composer(f, "", TEMPS, "P")
+    vus = []
+
+    def comparer(groupes, fichiers):
+        def accepter(dialogue):
+            vus.append((dialogue.groupes.coches(), dialogue.fichiers.coches()))
+            cocher(dialogue.groupes, *groupes)
+            cocher(dialogue.fichiers)
+            assert not groupes == [] or not dialogue.valider.isEnabled()
+            for nom in fichiers:  # un filtre après l'autre, sans perdre les choix précédents
+                dialogue.fichiers.filtre.setText(nom)
+                cocher(dialogue.fichiers, *dialogue.fichiers.coches(), nom)
+            assert dialogue.valider.isEnabled()
+            assert all(n.removesuffix(".csv") in dialogue.resume.text() for n in fichiers)
+            return True
+
+        monkeypatch.setattr("post_csv.fenetre.ChoixComparaison.exec", accepter)
+        f.bouton_comparer.click()
+
+    # Deux essais, sans aucun groupe dans le dossier.
+    comparer([], ["a.csv", "c.csv"])
+    assert f.liste_fichiers.coches() == ["a.csv", "c.csv"] and legende(f) == ["a", "c"]
+    assert aspects(f)["a.csv", "P"][0] != aspects(f)["c.csv", "P"][0]
+    assert f.groupes.noms == []
+
+    # Un essai face à un groupe dont il fait partie : il en sort, avec sa propre couleur.
+    cocher(f.liste_fichiers, "a.csv", "b.csv", "c.csv")
+    f.enregistrer_groupe("M1")
+    comparer(["M1"], ["c.csv", "d.csv"])
+    assert vus[-1] == ([], [])  # l'ancienne comparaison a été quittée
+    assert f.liste_fichiers.coches() == ["a.csv", "b.csv", "c.csv", "d.csv"]
+    assert legende(f) == ["c", "d", "M1", "a", "b"]
+    couleurs = {n: aspects(f)[n, "P"][0] for n in f.liste_fichiers.coches()}
+    assert couleurs["c.csv"] == nuance(1, 3, 0) and couleurs["d.csv"] == nuance(2, 3, 0)
+    assert len(set(couleurs.values())) == 4
+    courbes = next(iter(f.graphes._courbes.values()))
+    plans = {c.fichier: c.element.zValue() for c in courbes}
+    assert plans["c.csv"] == plans["d.csv"] > plans["a.csv"]
+    cliquer_legende(f, "M1")
+    assert [c.fichier for c in courbes if c.element.isVisible()] == ["c.csv", "d.csv"]
+    cliquer_legende(f, "M1")
+    assert "M1, c, d" in f.choix_groupe.placeholderText()
+    f.creer_config("A", [Graphe("P", y=["P"])])
+    assert f.exporter_config(tmp_path / "e")[0].name == "A - M1 + c + d"
+
+    f.ouvrir_dossier(d)  # retrouvée à la réouverture, dans la fenêtre aussi
+    assert legende(f) == ["c", "d", "M1", "a", "b"]
+    comparer([], ["b.csv", "d.csv"])
+    assert vus[-1] == (["M1"], ["c.csv", "d.csv"])
+    comparer([], ["b.csv", "d.csv"])
+    assert vus[-1] == ([], ["b.csv", "d.csv"])
+    assert f.groupes.noms == ["M1"]  # rien n'est enregistré
 
 
 def test_survol_met_la_courbe_en_avant(fenetre):

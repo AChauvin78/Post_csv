@@ -1,6 +1,7 @@
 """Zone de tracé : un ou plusieurs graphes interactifs."""
 
 import html
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,6 +35,7 @@ PART_LEGENDE = 0.4  # largeur maximale de la légende d'une image, par rapport a
 ECHELLE_IMAGE = 2  # images deux fois plus fines que l'écran, nettes dans un document
 CAPTEUR, FICHIER, COUPLE = "capteur", "fichier", "couple"  # sens de la couleur dans un graphe
 AUTRES = "Autres fichiers"  # hors des groupes comparés
+SEUL = "\0"  # devant le nom d'un fichier comparé seul, pour ne pas le confondre avec un groupe
 SEUIL_ESTOMPER = 6  # courbes par cadre : au-delà, le survol estompe les autres
 SEUIL_TRAIT_FIN = 20_000  # points par cadre : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
 
@@ -234,18 +236,23 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         limites=None,
         titre_temps: str = TEMPS,
         groupes: dict[str, str] | None = None,
+        seuls: Iterable[str] = (),
         rouges: frozenset[str] = frozenset(),
         nom_rouge: str = "",
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
         `groupes` ({fichier: groupe}) donne une famille de couleurs à chaque groupe.
+        Les fichiers `seuls` ont chacun la leur, même s'ils sont aussi dans un groupe.
         `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
         garder = limites == self._limites
         zooms = self._lire_zooms() if garder else {}
         zooms_droite = self._lire_zooms_droite() if garder else {}
+        if groupes:
+            seuls = {f: SEUL + f for f in seuls}
+            groupes = {f: g for f, g in groupes.items() if f not in seuls} | seuls
         self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
         self._rouges, self._nom_rouge = rouges, nom_rouge
         self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
@@ -542,11 +549,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             entree.courbes.append(c)
             if entree.fichier != c.fichier:
                 entree.fichier = None  # groupe entier en rouge
-        ordre = ["", *self._numeros_groupes, AUTRES]
+        # Les fichiers seuls n'ont pas de titre : avant les groupes, pour ne pas sembler en faire partie.
+        ordre = ["", *sorted(self._numeros_groupes, key=lambda g: not g.startswith(SEUL)), AUTRES]
         entrees = []
         for section in sorted(sections, key=ordre.index):
             siennes = [e for cle, e in lignes.items() if cle[0] == section]
-            if section:
+            if section and not section.startswith(SEUL):
                 n = self._numeros_groupes.get(section)
                 teinte = gris(1) if n is None else nuance(n, len(self._numeros_groupes), 0)
                 entrees.append(Entree(section, teinte, titre=True, courbes=sections[section]))
@@ -588,10 +596,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def _courbes_du_cadre(self, cadre: pg.PlotItem) -> list[Courbe]:
         return next(self._courbes[cle] for cle, autre in self._cadres.items() if autre is cadre)
 
-    @staticmethod
-    def _plan(c: Courbe) -> int:
-        """Ordre d'affichage : le rouge devant, sous la courbe survolée."""
-        return 5 if c.rouge else 0
+    def _plan(self, c: Courbe) -> int:
+        """Ordre d'affichage : le rouge devant, puis les fichiers seuls, sous la courbe survolée."""
+        if c.rouge:
+            return 5
+        return 3 if (self._groupes or {}).get(c.fichier, "").startswith(SEUL) else 0
 
     def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe) -> None:
         teinte, trait = self._style(c, graphe)
@@ -709,7 +718,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         c, i = meilleur
         x, y = float(c.x[i]), float(c.y[i])
         (x0, x1), (y0, y1) = c.vue.viewRange()
-        groupe = f"  ({self._groupes[c.fichier]})" if c.fichier in (self._groupes or {}) else ""
+        groupe = (self._groupes or {}).get(c.fichier, SEUL)
+        groupe = "" if groupe.startswith(SEUL) else f"  ({groupe})"
         texte = pg.TextItem(
             f"{c.fichier}{groupe}\n{c.capteur} = {y:.6g}\n{self._titre_x(nom_x)} = {x:.6g}",
             color=ENCRE, fill=pg.mkBrush(255, 255, 255, 235), border=pg.mkPen("#c8c8c8"),
