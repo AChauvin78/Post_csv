@@ -1,5 +1,6 @@
 """Point d'entrée : python -m post_csv [dossier_de_travail]"""
 
+import ctypes
 import sys
 import traceback
 from pathlib import Path
@@ -20,6 +21,9 @@ def _afficher_erreur(type_, valeur, trace):
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        # Sans cela, la barre des tâches montre l'icône de Python au lieu de celle de l'outil.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Post_csv")
     app = QApplication(sys.argv)
     appliquer_style(app)
     sys.excepthook = _afficher_erreur

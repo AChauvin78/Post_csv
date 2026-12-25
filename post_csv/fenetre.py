@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -52,7 +53,7 @@ from .donnees import TEMPS, DossierCsv
 from .graphes import ZoneGraphes
 from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
-from .style import ROUGE
+from .style import ROUGE, habiller
 
 PERIODE_AUTO_MS = 2000
 CONFIG_AUTO = "Tous les capteurs selon le temps"  # toujours proposée, jamais enregistrée
@@ -91,10 +92,22 @@ def valider_saisie(liste: QComboBox) -> None:
         liste.setEditText(liste.itemText(liste.currentIndex()))
 
 
+def titre(texte: str) -> QLabel:
+    etiquette = QLabel(texte)
+    etiquette.setObjectName("titre")
+    return etiquette
+
+
 def ligne(*widgets: QWidget) -> QHBoxLayout:
     disposition = QHBoxLayout()
     for w in widgets:
         disposition.addWidget(w)
+    return disposition
+
+
+def etirer(disposition: QHBoxLayout) -> QHBoxLayout:
+    """Le premier élément prend la place libre."""
+    disposition.setStretch(0, 1)
     return disposition
 
 
@@ -183,6 +196,14 @@ class ListeACocher(QWidget):
         self.modifiee.emit()
 
 
+def carte(*contenu) -> QFrame:
+    """Cadre blanc aux coins arrondis."""
+    cadre = QFrame()
+    cadre.setObjectName("carte")
+    colonne(cadre, *contenu)
+    return cadre
+
+
 class ZoneDefilante(QScrollArea):
     """Zone de défilement qui signale ses changements de taille."""
 
@@ -209,7 +230,8 @@ class ChoixLimite(QWidget):
         self.repere.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.decalage = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, suffix=" s")
         self.decalage.setKeyboardTracking(False)  # retracer une fois la saisie terminée
-        self.decalage.setMinimumWidth(85)
+        self.decalage.setMinimumWidth(80)
+        self.decalage.setMaximumWidth(110)
         self.proposer([])
         self.repere.currentIndexChanged.connect(self._changer)
         self.decalage.valueChanged.connect(lambda _: self.modifiee.emit())
@@ -379,8 +401,9 @@ class FenetrePrincipale(QMainWindow):
 
     def _creer_panneau_selection(self) -> QWidget:
         self.etiquette_dossier = QLabel()
+        self.etiquette_dossier.setObjectName("titre")
         self.etiquette_dossier.setMinimumWidth(50)
-        choisir = QPushButton("Choisir un dossier…")
+        choisir = habiller(QPushButton("Choisir un dossier…"), "dossier")
         choisir.clicked.connect(self._choisir_dossier)
 
         self.liste_fichiers = ListeACocher("Filtrer les fichiers")
@@ -388,7 +411,7 @@ class FenetrePrincipale(QMainWindow):
         self.choix_groupe = QComboBox(placeholderText="Choisir un groupe de fichiers")
         self.choix_groupe.setToolTip("Cocher d'un coup tous les fichiers d'un groupe")
         self.choix_groupe.activated.connect(self._choisir_groupe)
-        self.bouton_comparer = QPushButton("Comparer…")
+        self.bouton_comparer = habiller(QPushButton("Comparer…"), "comparer")
         self.bouton_comparer.setToolTip("Afficher plusieurs groupes ensemble, une famille de couleurs par groupe")
         self.bouton_comparer.clicked.connect(self._comparer_groupes)
         self.choix_groupe.setSizeAdjustPolicy(
@@ -410,15 +433,18 @@ class FenetrePrincipale(QMainWindow):
         )
         rouge = ligne(QLabel("Mettre en rouge"), self.choix_rouge)
         rouge.setStretch(1, 1)
-        self.bouton_groupe = QPushButton("Enregistrer le groupe…")
+        self.bouton_groupe = habiller(QPushButton("Enregistrer le groupe…"), "enregistrer")
         self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
         self.bouton_groupe.clicked.connect(self._demander_groupe)
-        self.bouton_supprimer_groupe = QPushButton("Supprimer le groupe")
+        self.bouton_supprimer_groupe = habiller(QPushButton("Supprimer"), "supprimer")
+        self.bouton_supprimer_groupe.setToolTip("Supprimer le groupe choisi, sans toucher aux CSV")
         self.bouton_supprimer_groupe.clicked.connect(self._supprimer_groupe)
 
         self.onglets = QTabWidget()
         self.onglets.addTab(self._creer_onglet_configuration(), "Configuration")
         self.onglets.addTab(self._creer_onglet_composer(), "Composer un graphe")
+        for i in range(self.onglets.count()):
+            self.onglets.widget(i).layout().setContentsMargins(3, 9, 3, 3)
 
         fichiers = QGroupBox("Fichiers", flat=True)
         colonne(
@@ -426,21 +452,24 @@ class FenetrePrincipale(QMainWindow):
             groupes,
             self.liste_fichiers,
             rouge,
-            ligne(self.bouton_groupe, self.bouton_supprimer_groupe),
+            etirer(ligne(self.bouton_groupe, self.bouton_supprimer_groupe)),
         )
-        fichiers.layout().setContentsMargins(0, 4, 0, 0)
+        fichiers.layout().setContentsMargins(3, 4, 3, 3)
 
         sections = QSplitter(Qt.Orientation.Vertical)
         sections.setChildrenCollapsible(False)
-        sections.addWidget(self.onglets)
-        sections.addWidget(fichiers)
+        sections.setHandleWidth(8)
+        sections.addWidget(carte(self.onglets))
+        sections.addWidget(carte(fichiers))
         sections.setSizes([420, 330])
 
         panneau = QWidget()
         panneau.setMinimumWidth(320)
         disposition = QVBoxLayout(panneau)
-        disposition.addWidget(choisir)
-        disposition.addWidget(self.etiquette_dossier)
+        disposition.setContentsMargins(10, 10, 4, 4)
+        dossier = ligne(self.etiquette_dossier, choisir)
+        dossier.setStretch(0, 1)
+        disposition.addLayout(dossier)
         disposition.addWidget(sections, 1)
         # Sur un écran trop bas, le panneau défile au lieu d'agrandir la fenêtre.
         defilant = ZoneDefilante()
@@ -452,21 +481,21 @@ class FenetrePrincipale(QMainWindow):
     def _creer_onglet_configuration(self) -> QWidget:
         self.choix_config = QComboBox(placeholderText="Aucune configuration")
         self.choix_config.currentIndexChanged.connect(self._charger_config)
-        nouvelle = QPushButton("Nouvelle…")
+        nouvelle = habiller(QPushButton("Nouvelle…"), "ajouter")
         nouvelle.clicked.connect(lambda: self._demander_nouvelle_config())
-        self.bouton_dupliquer = QPushButton("Dupliquer…")
+        self.bouton_dupliquer = habiller(QPushButton("Dupliquer…"), "dupliquer")
         self.bouton_dupliquer.setToolTip(
             "Nouvelle configuration avec les mêmes graphes"
         )
         self.bouton_dupliquer.clicked.connect(
             lambda: self._demander_nouvelle_config(self._config().graphes)
         )
-        self.bouton_memoriser = QPushButton("Enregistrer les temps")
+        self.bouton_memoriser = habiller(QPushButton("Enregistrer les temps"), "enregistrer")
         self.bouton_memoriser.setToolTip(
             "Retrouver les limites de temps et le recalage actuels en choisissant cette configuration"
         )
         self.bouton_memoriser.clicked.connect(self.memoriser_config)
-        self.bouton_supprimer_config = QPushButton("Supprimer")
+        self.bouton_supprimer_config = habiller(QPushButton("Supprimer"), "supprimer")
         self.bouton_supprimer_config.clicked.connect(self._supprimer_config)
 
         self.liste_graphes = QListWidget()
@@ -475,18 +504,20 @@ class FenetrePrincipale(QMainWindow):
         self.liste_graphes.itemDoubleClicked.connect(lambda _: self._modifier_graphe())
         aide = QLabel("Cliquer pour afficher. Ctrl + clic pour en afficher plusieurs.")
         aide.setWordWrap(True)
-        aide.setStyleSheet("color: #666666;")
+        aide.setObjectName("aide")
 
-        ajouter = QPushButton("Ajouter…", toolTip="Composer un nouveau graphe")
+        ajouter = habiller(QPushButton("Ajouter…", toolTip="Composer un nouveau graphe"), "ajouter")
         ajouter.clicked.connect(self._nouveau_graphe)
-        self.bouton_par_capteur = QPushButton("Créer un graphe par capteur…")
+        self.bouton_par_capteur = habiller(
+            QPushButton("Créer un graphe par capteur…"), "serie", "doux"
+        )
         self.bouton_par_capteur.setToolTip(
             "Créer d'un coup le graphe de chaque capteur selon le temps ou un autre capteur"
         )
         self.bouton_par_capteur.clicked.connect(self._creer_serie)
-        self.bouton_modifier = QPushButton("Modifier…")
+        self.bouton_modifier = habiller(QPushButton("Modifier…"), "modifier")
         self.bouton_modifier.clicked.connect(self._modifier_graphe)
-        self.bouton_retirer = QPushButton("Retirer")
+        self.bouton_retirer = habiller(QPushButton("Retirer"), "retirer")
         self.bouton_retirer.clicked.connect(self._retirer_graphes)
 
         return colonne(
@@ -494,7 +525,7 @@ class FenetrePrincipale(QMainWindow):
             self.choix_config,
             ligne(nouvelle, self.bouton_dupliquer),
             ligne(self.bouton_memoriser, self.bouton_supprimer_config),
-            QLabel("Graphes"),
+            titre("Graphes"),
             self.liste_graphes,
             aide,
             self.bouton_par_capteur,
@@ -517,28 +548,32 @@ class FenetrePrincipale(QMainWindow):
         affichage = ligne(self.disposition_graphes, self.points)
         affichage.setStretch(0, 1)
 
-        self.bouton_droite = QPushButton()
+        self.bouton_droite = habiller(QPushButton(), genre="menu")
         self.bouton_droite.setToolTip(
             "Capteurs à lire sur un second axe Y, à droite, avec sa propre échelle : "
             "par exemple une température avec une pression"
         )
         self.bouton_droite.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._menu_droite = QMenu(self.bouton_droite)
+        self._menu_droite.setObjectName("cases")
         self._menu_droite.aboutToShow.connect(self._remplir_menu_droite)
         self.bouton_droite.setMenu(self._menu_droite)
 
         self.nom_graphe = QLineEdit()
         self.destination = QComboBox(toolTip="Configuration qui recevra le graphe")
-        self.bouton_ajouter = QPushButton("Ajouter")
+        self.bouton_ajouter = habiller(QPushButton("Ajouter"), "ajouter", "")
         self.bouton_ajouter.clicked.connect(lambda: self.enregistrer_graphe())
-        self.bouton_remplacer = QPushButton("Enregistrer la modification")
+        self.bouton_remplacer = habiller(QPushButton("Enregistrer la modification"), "", "doux")
         self.bouton_remplacer.clicked.connect(lambda: self.enregistrer_graphe(remplacer=True))
 
         aide = QLabel("Le graphe s'affiche directement. L'ajouter à une configuration est facultatif.")
         aide.setWordWrap(True)
-        aide.setStyleSheet("color: #666666;")
+        aide.setObjectName("aide")
         ajout = ligne(QLabel("Ajouter à"), self.destination, self.bouton_ajouter)
         ajout.setStretch(1, 1)
+        axe = ligne(titre("Axe X"), self.axe_x)
+        axe.setStretch(1, 1)
+        nom = ligne(titre("Nom"), self.nom_graphe)
         self.destination.setMinimumContentsLength(8)
         self.destination.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -547,23 +582,26 @@ class FenetrePrincipale(QMainWindow):
         return colonne(
             QWidget(),
             aide,
-            QLabel("Axe X"),
-            self.axe_x,
-            QLabel("Axe Y"),
+            axe,
+            titre("Axe Y"),
             self.liste_y,
             self.bouton_droite,
             affichage,
-            QLabel("Nom du graphe"),
-            self.nom_graphe,
+            nom,
             self.bouton_remplacer,
             ajout,
         )
 
     def _creer_panneau_graphes(self) -> QWidget:
-        self.bouton_precedent = QPushButton("◀ Précédent", toolTip="Graphe précédent (Alt + ←)")
+        self.bouton_precedent = habiller(
+            QPushButton("Précédent", toolTip="Graphe précédent (Alt + ←)"), "precedent"
+        )
         self.bouton_precedent.setShortcut(QKeySequence("Alt+Left"))
         self.bouton_precedent.clicked.connect(lambda: self._defiler(-1))
-        self.bouton_suivant = QPushButton("Suivant ▶", toolTip="Graphe suivant (Alt + →)")
+        self.bouton_suivant = habiller(
+            QPushButton("Suivant", toolTip="Graphe suivant (Alt + →)"), "suivant"
+        )
+        self.bouton_suivant.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # flèche à droite
         self.bouton_suivant.setShortcut(QKeySequence("Alt+Right"))
         self.bouton_suivant.clicked.connect(lambda: self._defiler(1))
         self.position = QLabel()
@@ -574,12 +612,14 @@ class FenetrePrincipale(QMainWindow):
         self.debut.modifiee.connect(self._tracer)
         self.fin.modifiee.connect(self._tracer)
 
-        actualiser = QPushButton("Actualiser (F5)", toolTip="Relire les CSV modifiés ou ajoutés")
+        actualiser = habiller(
+            QPushButton("Actualiser", toolTip="Relire les CSV modifiés ou ajoutés (F5)"), "actualiser"
+        )
         actualiser.setShortcut(QKeySequence("F5"))
         actualiser.clicked.connect(self.actualiser)
         self.auto = QCheckBox("Auto", toolTip="Actualiser dès qu'un CSV du dossier change")
-        vue = QPushButton("Vue complète", toolTip="Annuler le zoom")
-        self.bouton_copier = QPushButton("Copier")
+        vue = habiller(QPushButton("Vue complète", toolTip="Annuler le zoom"), "vue")
+        self.bouton_copier = habiller(QPushButton("Copier"), "copier")
         self.bouton_copier.setToolTip(
             "Copier l'image affichée, à coller dans PowerPoint. "
             "Ctrl + C copie seulement le graphe sous la souris."
@@ -588,7 +628,7 @@ class FenetrePrincipale(QMainWindow):
         QShortcut(QKeySequence("Ctrl+C"), self).activated.connect(
             lambda: self.copier(self.graphes.graphe_sous_souris())
         )
-        self.bouton_exporter = QPushButton("Exporter")
+        self.bouton_exporter = habiller(QPushButton("Exporter"), "exporter", "principal")
         menu = QMenu(self.bouton_exporter)
         self.action_exporter_config = menu.addAction("Tous les graphes de la configuration…")
         self.action_exporter_config.triggered.connect(lambda: self._exporter_config())
@@ -605,7 +645,7 @@ class FenetrePrincipale(QMainWindow):
         self.cadre_legende.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.cadre_legende.setWidget(self.graphes.legende)
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        self.message_vide.setStyleSheet("color: #666666; font-size: 14pt; background: white;")
+        self.message_vide.setObjectName("vide")
 
         self.origine = QComboBox()
         self.origine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -624,13 +664,15 @@ class FenetrePrincipale(QMainWindow):
 
         panneau = QWidget()
         disposition = QVBoxLayout(panneau)
+        disposition.setContentsMargins(6, 10, 10, 4)
         disposition.addLayout(actions)
         disposition.addLayout(limites)
         traces = ligne(self.defilement, self.cadre_legende)
         traces.setSpacing(0)
         traces.setStretch(0, 1)
-        disposition.addLayout(traces, 1)
-        disposition.addWidget(self.message_vide, 1)
+        cadre = carte(traces, self.message_vide)
+        cadre.layout().setContentsMargins(4, 4, 4, 4)
+        disposition.addWidget(cadre, 1)
         return panneau
 
     # ---------------------------------------------------------------- dossier

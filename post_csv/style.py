@@ -4,7 +4,7 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QIcon, QPalette
 
 ENCRE = "#191919"
 ENCRE_CLAIRE = "#666666"
@@ -127,13 +127,135 @@ class Attribution:
         return self._numeros[element]
 
 
+ICONES = Path(__file__).parent / "icones"
+BLEU, LIGNE, FOND_FENETRE = "#257de0", "#d5dae2", "#f1f3f7"
+
+FEUILLE = """
+QFrame#carte { background: white; border: 1px solid #e0e4ea; border-radius: 10px; }
+QLabel#titre, QGroupBox { font-weight: 600; }
+QLabel#aide { color: #6b7280; }
+QLabel#vide { color: #6b7280; font-size: 13pt; }
+QGroupBox { border: none; margin-top: 22px; }
+QGroupBox::title { subcontrol-origin: margin; left: 0; top: 2px; }
+QStatusBar { color: #6b7280; }
+
+QPushButton {
+    background: white; border: 1px solid LIGNE; border-radius: 6px; padding: 5px 8px;
+}
+QPushButton:hover { background: #f3f7fd; border-color: #9dc1ee; }
+QPushButton:pressed { background: #e2edfb; }
+QPushButton:focus { border-color: BLEU; }
+QPushButton:disabled { background: #f7f8fa; border-color: #e6e9ee; color: #a3a9b3; }
+QPushButton::menu-indicator {
+    image: url(ICONES/bas.svg); width: 10px; height: 10px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 8px;
+}
+QPushButton[genre="menu"] { padding-right: 24px; }
+QPushButton[genre="doux"] { background: #e8f1fc; border-color: #c9dff8; color: #1b62b8; }
+QPushButton[genre="doux"]:hover { background: #dae9fb; border-color: #9dc1ee; }
+QPushButton[genre="principal"], QDialog QPushButton:default {
+    background: BLEU; border-color: BLEU; color: white; font-weight: 600;
+}
+QPushButton[genre="principal"] { padding-right: 26px; }
+QPushButton[genre="principal"]::menu-indicator { image: url(ICONES/bas_blanc.svg); }
+QPushButton[genre="principal"]:hover, QDialog QPushButton:default:hover { background: #1b6bc7; }
+QPushButton[genre="principal"]:disabled, QPushButton[genre="doux"]:disabled,
+QDialog QPushButton:default:disabled {
+    background: #dfe4eb; border-color: #dfe4eb; color: #8d95a1;
+}
+
+QLineEdit, QComboBox, QAbstractSpinBox {
+    background: white; border: 1px solid LIGNE; border-radius: 6px; padding: 4px 6px;
+    selection-background-color: BLEU; selection-color: white;
+}
+QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-color: #9dc1ee; }
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus { border-color: BLEU; }
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {
+    background: #f7f8fa; border-color: #e6e9ee; color: #a3a9b3;
+}
+QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
+QComboBox::drop-down { border: none; width: 18px; }
+QComboBox::down-arrow { image: url(ICONES/bas.svg); width: 10px; height: 10px; }
+QComboBox QAbstractItemView {
+    background: white; border: 1px solid LIGNE; outline: none;
+    selection-background-color: #dbe9fb; selection-color: ENCRE;
+}
+QAbstractSpinBox { padding-right: 18px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border; width: 18px; border: none; background: transparent;
+}
+QAbstractSpinBox::up-button { subcontrol-position: top right; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; }
+QAbstractSpinBox::up-arrow { image: url(ICONES/haut.svg); width: 9px; height: 9px; }
+QAbstractSpinBox::down-arrow { image: url(ICONES/bas.svg); width: 9px; height: 9px; }
+
+QListWidget { background: white; border: 1px solid LIGNE; border-radius: 6px; padding: 3px; outline: none; }
+QListWidget::item { padding: 1px 4px; border-radius: 4px; }
+QListWidget::item:hover { background: #f1f5fb; }
+QListWidget::item:selected { background: #dbe9fb; color: #124a8c; }
+
+QCheckBox { spacing: 6px; }
+QCheckBox::indicator, QListView::indicator {
+    width: 14px; height: 14px; border: 1px solid #98a2b0; border-radius: 4px; background: white;
+}
+QCheckBox::indicator:hover, QListView::indicator:hover { border-color: BLEU; }
+QCheckBox::indicator:checked, QListView::indicator:checked {
+    border-color: BLEU; background: BLEU; image: url(ICONES/coche.svg);
+}
+
+QTabWidget::pane { border: none; border-top: 1px solid #e0e4ea; }
+QTabBar { qproperty-drawBase: 0; }
+QTabBar::tab {
+    background: transparent; border: none; border-bottom: 2px solid transparent;
+    color: #6b7280; padding: 6px 12px 7px 12px;
+}
+QTabBar::tab:hover { color: ENCRE; }
+QTabBar::tab:selected { color: #1b62b8; border-bottom-color: BLEU; }
+
+QMenu { background: white; border: 1px solid LIGNE; padding: 4px; }
+QMenu::item { padding: 6px 22px 6px 12px; border-radius: 4px; }
+QMenu::item:selected { background: #dbe9fb; color: #124a8c; }
+QMenu::item:disabled { color: #a3a9b3; }
+QMenu::indicator { width: 14px; height: 14px; left: 6px; border: 1px solid #98a2b0; border-radius: 4px; }
+QMenu::indicator:checked { border-color: BLEU; background: BLEU; image: url(ICONES/coche.svg); }
+QMenu#cases::item { padding-left: 30px; }
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle { background: #c5ccd6; border-radius: 3px; margin: 2px; }
+QScrollBar::handle:hover { background: #9aa4b2; }
+QScrollBar::handle:vertical { min-height: 28px; }
+QScrollBar::handle:horizontal { min-width: 28px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QSplitter::handle { background: transparent; }
+QSplitter::handle:hover { background: #cfdff4; }
+QToolTip { background: white; color: ENCRE; border: 1px solid LIGNE; padding: 4px; }
+"""
+
+
+def icone(nom: str) -> QIcon:
+    return QIcon(str(ICONES / f"{nom}.svg"))
+
+
+def habiller(bouton, nom_icone: str = "", genre: str = ""):
+    """Ajoute une icône au bouton et choisit son importance : principal, doux, menu ou normal."""
+    if nom_icone:
+        bouton.setIcon(icone(nom_icone))
+    if genre:
+        bouton.setProperty("genre", genre)
+    return bouton
+
+
 def appliquer_style(app) -> None:
     app.setStyle("Fusion")
+    app.setWindowIcon(icone("application"))
     p = QPalette()
-    for role, couleur in {
-        QPalette.ColorRole.Window: "#f4f5f7",
+    for role, couleur_role in {
+        QPalette.ColorRole.Window: FOND_FENETRE,
         QPalette.ColorRole.Base: FOND,
-        QPalette.ColorRole.AlternateBase: "#f4f5f7",
+        QPalette.ColorRole.AlternateBase: FOND_FENETRE,
         QPalette.ColorRole.Button: "#fbfbfc",
         QPalette.ColorRole.WindowText: ENCRE,
         QPalette.ColorRole.Text: ENCRE,
@@ -141,20 +263,19 @@ def appliquer_style(app) -> None:
         QPalette.ColorRole.ToolTipBase: FOND,
         QPalette.ColorRole.ToolTipText: ENCRE,
         QPalette.ColorRole.PlaceholderText: "#8a8a8a",
-        QPalette.ColorRole.Highlight: "#257de0",
+        QPalette.ColorRole.Highlight: BLEU,
         QPalette.ColorRole.HighlightedText: FOND,
     }.items():
-        p.setColor(role, QColor(couleur))
+        p.setColor(role, QColor(couleur_role))
     for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
         p.setColor(QPalette.ColorGroup.Disabled, role, QColor("#a0a0a0"))
     app.setPalette(p)
-    coche = (Path(__file__).parent / "coche.svg").as_posix()
-    app.setStyleSheet(
-        "QGroupBox { font-weight: 600; margin-top: 18px; }"
-        "QGroupBox::title { subcontrol-origin: margin; left: 2px; }"
-        "QCheckBox::indicator, QListView::indicator { width: 14px; height: 14px;"
-        " border: 1px solid #7a7a7a; border-radius: 3px; background: white; }"
-        "QCheckBox::indicator:hover, QListView::indicator:hover { border-color: #257de0; }"
-        "QCheckBox::indicator:checked, QListView::indicator:checked {"
-        f" border-color: #257de0; background: #257de0; image: url('{coche}'); }}"
-    )
+    feuille = FEUILLE
+    for nom, valeur in {
+        "ICONES": f'"{ICONES.as_posix()}',
+        "LIGNE": LIGNE,
+        "BLEU": BLEU,
+        "ENCRE": ENCRE,
+    }.items():
+        feuille = feuille.replace(nom, valeur)
+    app.setStyleSheet(feuille.replace(".svg)", '.svg")'))
