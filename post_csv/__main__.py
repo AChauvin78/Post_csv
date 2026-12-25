@@ -5,19 +5,33 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .fenetre import FenetrePrincipale
 from .style import appliquer_style
 
 
+_erreur_affichee = False
+
+
 def _afficher_erreur(type_, valeur, trace):
     """Sans console (pythonw), une erreur imprévue doit rester visible."""
+    global _erreur_affichee
     texte = "".join(traceback.format_exception(type_, valeur, trace))
     if sys.stderr:
         sys.stderr.write(texte)
-    QMessageBox.critical(None, "Erreur inattendue", texte[-2000:])
+    if _erreur_affichee:  # une erreur de dessin se répète à chaque rafraîchissement
+        return
+    _erreur_affichee = True
+
+    def montrer():
+        global _erreur_affichee
+        QMessageBox.critical(None, "Erreur inattendue", texte[-2000:])
+        _erreur_affichee = False
+
+    # Attendre la fin du dessin en cours : ouvrir une fenêtre au milieu causerait d'autres erreurs.
+    QTimer.singleShot(0, montrer)
 
 
 def main() -> int:

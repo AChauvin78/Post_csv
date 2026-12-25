@@ -699,6 +699,26 @@ def test_comparer_des_fichiers(fenetre, monkeypatch, tmp_path):
     assert f.groupes.noms == ["M1"]  # rien n'est enregistré
 
 
+@pytest.mark.parametrize("points", [False, True])
+def test_zoom_hors_des_courbes(fenetre, monkeypatch, points):
+    """Une courbe entièrement hors de la vue, ou toutes, ne doit pas empêcher le dessin."""
+    f = fenetre
+    erreurs = []
+    monkeypatch.setattr("sys.excepthook", lambda *e: erreurs.append(e[1]))
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    composer(f, "", TEMPS, "P")
+    f.points.setChecked(points)
+    f.mettre_en_rouge("fichier", "a.csv")
+    courbes = next(iter(f.graphes._courbes.values()))
+    for y0, y1 in [(courbes[0].y.min() - 0.1, courbes[0].y.min() + 0.1), (1e6, 2e6)]:
+        cadre(f).vb.setRange(xRange=(-1, 5), yRange=(y0, y1), padding=0)
+        for survole in ("a.csv", "b.csv", None):
+            f.graphes._mettre_en_avant(survole)
+            f.graphes.grab()
+        f.graphes.image()
+    assert erreurs == []
+
+
 def test_survol_met_la_courbe_en_avant(fenetre):
     f = fenetre
     d = f.dossier.dossier

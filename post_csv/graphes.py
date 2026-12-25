@@ -58,9 +58,12 @@ class NuagePoints(pg.PlotCurveItem):
         self.update()
 
     def paint(self, peintre, *_) -> None:
+        x, y = self._sans_doublons(peintre)
+        if not len(x):  # tout est hors de la vue : pyqtgraph échoue sur un tableau vide
+            return
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
         peintre.setPen(self._stylo)
-        peintre.drawPoints(pg.functions.arrayToQPolygonF(*self._sans_doublons(peintre)))
+        peintre.drawPoints(pg.functions.arrayToQPolygonF(x, y))
 
     def _sans_doublons(self, peintre) -> tuple[np.ndarray, np.ndarray]:
         """Points visibles, un seul par case de 2 x 2 pixels : le rendu est le même."""
