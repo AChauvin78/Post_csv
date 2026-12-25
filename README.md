@@ -91,6 +91,8 @@ Les configurations sont enregistrées dans `post_csv_configurations.json` et les
 
 `donnees_exemple` contient des essais **fictifs** d'une pompe, neuve ou usée, à plusieurs régimes. H0 est le démarrage, H1 le début de fermeture de la vanne et H2 la fin. Certains fichiers ont volontairement un capteur absent, une coupure de mesure, une cadence différente ou le format d'Excel français. Pour les recréer : `.venv\Scripts\python outils\generer_exemples.py`.
 
+Pour tester avec beaucoup de données (40 essais, 50 capteurs, environ 70 Mo) : `.venv\Scripts\python outils\generer_gros_exemple.py`, puis ouvrir le dossier `donnees_exemple_40_essais`.
+
 ## Organisation du code
 
 | Fichier | Rôle |
