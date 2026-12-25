@@ -5,7 +5,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QLibraryInfo, QSettings, QTimer, QTranslator
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .fenetre import FenetrePrincipale
@@ -39,6 +39,9 @@ def main() -> int:
         # Sans cela, la barre des tâches montre l'icône de Python au lieu de celle de l'outil.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Post_csv")
     app = QApplication(sys.argv)
+    traduction = QTranslator(app)  # fenêtres fournies par Qt, comme le choix d'une couleur
+    if traduction.load("qtbase_fr", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(traduction)
     appliquer_style(app)
     sys.excepthook = _afficher_erreur
 

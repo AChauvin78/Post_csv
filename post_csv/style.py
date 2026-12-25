@@ -20,6 +20,21 @@ FAMILLES = [255, 75, 145, 310, 200, 345]
 DEMI_FAMILLE = 24
 # Le type de trait distingue seulement les capteurs : longueurs trait, vide, trait, vide…
 TRAITS = [None, [5, 3], [1.5, 2], [5, 2, 1.5, 2], [12, 3], [12, 3, 1.5, 3]]
+# Réglages à la main : traits proposés, et symboles avec leurs sommets autour du point.
+TRAITS_NOMMES = {
+    "Continu": None,
+    "Tirets": [5, 3],
+    "Pointillés": [1.5, 2],
+    "Tirets et points": [5, 2, 1.5, 2],
+    "Longs tirets": [12, 3],
+}
+SANS = "sans"  # pas de trait, ou pas de points
+SYMBOLES = {
+    "rond": ("Ronds", None),
+    "carre": ("Carrés", [(-0.85, -0.85), (0.85, -0.85), (0.85, 0.85), (-0.85, 0.85)]),
+    "triangle": ("Triangles", [(0, -1.1), (1.05, 0.75), (-1.05, 0.75)]),
+    "losange": ("Losanges", [(0, -1.2), (1.2, 0), (0, 1.2), (-1.2, 0)]),
+}
 
 
 def _oklab(rvb: np.ndarray) -> np.ndarray:
@@ -150,6 +165,8 @@ QPushButton::menu-indicator {
     image: url(ICONES/bas.svg); width: 10px; height: 10px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 8px;
 }
+QPushButton[genre="discret"] { background: transparent; border-color: transparent; color: #6b7280; }
+QPushButton[genre="discret"]:hover { background: #f3f7fd; color: #1b62b8; }
 QPushButton[genre="menu"] { padding-right: 24px; }
 QPushButton[genre="doux"] { background: #e8f1fc; border-color: #c9dff8; color: #1b62b8; }
 QPushButton[genre="doux"]:hover { background: #dae9fb; border-color: #9dc1ee; }
@@ -240,7 +257,7 @@ def icone(nom: str) -> QIcon:
 
 
 def habiller(bouton, nom_icone: str = "", genre: str = ""):
-    """Ajoute une icône au bouton et choisit son importance : principal, doux, menu ou normal."""
+    """Ajoute une icône au bouton et choisit son importance : principal, doux, discret, menu ou normal."""
     if nom_icone:
         bouton.setIcon(icone(nom_icone))
     if genre:

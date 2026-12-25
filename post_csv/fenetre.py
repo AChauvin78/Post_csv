@@ -50,6 +50,7 @@ from .configurations import (
     Groupes,
 )
 from .donnees import TEMPS, DossierCsv
+from .edition import EditionCourbes
 from .graphes import ZoneGraphes, sans_extension
 from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
@@ -385,6 +386,7 @@ class FenetrePrincipale(QMainWindow):
         self.groupes: Groupes | None = None
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._compares: list[str] = []  # groupes comparés, une famille de couleurs chacun
+        self._styles: dict[tuple, dict] = {}  # courbes réglées à la main
         self._seuls: list[str] = []  # fichiers choisis un par un dans « Comparer… »
         self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
         self._droite: set[str] = set()  # capteurs de « Composer » lus sur l'axe de droite
@@ -670,6 +672,14 @@ class FenetrePrincipale(QMainWindow):
         self.cadre_legende.setFrameShape(QScrollArea.Shape.NoFrame)
         self.cadre_legende.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.cadre_legende.setWidget(self.graphes.legende)
+        self.graphes.legende.a_regler.connect(self._modifier_courbes)
+        self.bouton_courbes = habiller(QPushButton(), "modifier", "discret")
+        self.bouton_courbes.setToolTip(
+            "Choisir la couleur, l'épaisseur, le trait ou les points de certaines courbes"
+        )
+        self.bouton_courbes.clicked.connect(lambda: self._modifier_courbes())
+        self.panneau_legende = colonne(QWidget(), self.cadre_legende, self.bouton_courbes)
+        self.panneau_legende.layout().setContentsMargins(0, 0, 0, 0)
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setObjectName("vide")
 
@@ -693,7 +703,7 @@ class FenetrePrincipale(QMainWindow):
         disposition.setContentsMargins(6, 10, 10, 4)
         disposition.addLayout(actions)
         disposition.addLayout(limites)
-        traces = ligne(self.defilement, self.cadre_legende)
+        traces = ligne(self.defilement, self.panneau_legende)
         traces.setSpacing(0)
         traces.setStretch(0, 1)
         cadre = carte(traces, self.message_vide)
@@ -735,6 +745,7 @@ class FenetrePrincipale(QMainWindow):
 
         fichiers, compares, rouge, seuls = self._derniers_fichiers()
         self._rouge = tuple(rouge)
+        self._styles = self._lire_styles().get(str(dossier.dossier), {})
         self._compares = [g for g in compares if self.groupes and g in self.groupes]
         self._seuls = [f for f in seuls if f in dossier.fichiers]
         self.liste_fichiers.remplir(dossier.fichiers, fichiers)
@@ -781,6 +792,27 @@ class FenetrePrincipale(QMainWindow):
         # Une version plus ancienne a pu enregistrer moins d'éléments.
         compares, rouge, seuls = [*suite, *[[], AUCUN_ROUGE, []][len(suite) :]]
         return fichiers, compares, rouge, seuls
+
+    def _lire_styles(self) -> dict[str, dict[tuple, dict]]:
+        """Courbes réglées à la main, par dossier."""
+        try:
+            tous = json.loads(self.reglages.value("styles", ""))
+            return {d: {tuple(cle): s for cle, s in styles} for d, styles in tous.items()}
+        except (AttributeError, TypeError, ValueError):
+            return {}
+
+    def _enregistrer_styles(self) -> None:
+        tous = {**self._lire_styles(), str(self.dossier.dossier): self._styles}
+        tous = {d: [[cle, s] for cle, s in styles.items()] for d, styles in tous.items() if styles}
+        self.reglages.setValue("styles", json.dumps(tous))
+
+    def _modifier_courbes(self, cles: Iterable[tuple] = ()) -> None:
+        def tracer():
+            self._enregistrer_styles()
+            self._tracer()
+
+        legende = self.graphes.legende
+        EditionCourbes(self, self._styles, lambda: legende.entrees, tracer, cles).exec()
 
     def _proposer_origines(self, reperes: Iterable[str]) -> None:
         """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
@@ -844,7 +876,13 @@ class FenetrePrincipale(QMainWindow):
         if legende.minimumHeight() > self.defilement.height():
             barre = self.cadre_legende.verticalScrollBar().sizeHint().width()
         largeur = min(largeur_colonne(legende.entrees), self.defilement.parentWidget().width() // 4)
-        self.cadre_legende.setFixedWidth(largeur + barre)
+        reglees = sum(any(c in self._styles for c in e.cles) for e in legende.entrees)
+        self.bouton_courbes.setText(
+            f"Style des courbes ({reglees})…" if reglees else "Style des courbes…"
+        )
+        self.panneau_legende.setFixedWidth(
+            max(largeur + barre, self.bouton_courbes.sizeHint().width())
+        )
 
     def _redisposer(self) -> None:
         self._ajuster_legende()
@@ -888,6 +926,7 @@ class FenetrePrincipale(QMainWindow):
             "groupes": groupes or None,
             "seuls": self._seuls if groupes else [],
             "rouges": self._fichiers_rouges(),
+            "styles": self._styles,
             "nom_rouge": nom if genre == GROUPE else nom.rsplit(".", 1)[0],
         }
 
@@ -923,7 +962,7 @@ class FenetrePrincipale(QMainWindow):
         self.action_exporter.setEnabled(pret)
         self.action_exporter_config.setEnabled(bool(fichiers and config and config.graphes))
         self.defilement.setVisible(pret)
-        self.cadre_legende.setVisible(pret and bool(self.graphes.legende.entrees))
+        self.panneau_legende.setVisible(pret and bool(self.graphes.legende.entrees))
         self._ajuster_legende()
         self.message_vide.setVisible(not pret)
         self.message_vide.setText(self._consigne(fichiers))

@@ -94,6 +94,7 @@ Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec u
 - **Zoom** : molette pour zoomer, glisser pour déplacer, clic droit + glisser pour étirer un axe. « Vue complète » annule le zoom.
 - **Couleurs** : chaque fichier a sa propre couleur, sans répétition. Le type de trait (plein, tirets, points…) distingue seulement les capteurs, quand il y en a plusieurs sur le même graphe. Avec un seul fichier, ou un graphe par fichier, c'est la couleur qui distingue les capteurs.
 - **Lire une valeur** : passer la souris près d'une courbe. Elle s'épaissit et passe au premier plan, avec le nom de son fichier. Au-delà de 6 courbes, les autres s'estompent.
+- **Style des courbes…**, sous la légende : pour un cas particulier, choisir à la main la couleur, l'épaisseur, le type de trait et les points de certaines courbes. Un clic droit sur une ligne de la légende l'ouvre directement sur cette courbe. Le réglage vaut pour tous les graphes et les images exportées, et il est retenu pour ce dossier sur ce PC. « Style automatique » l'annule.
 - **Légende** : à droite des graphes, et commune à tous ceux affichés. Passer la souris sur une ligne met la courbe en avant, cliquer la masque ou la remontre. Elle est aussi à côté du graphe dans les images copiées et exportées, sans les courbes masquées.
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.
 
@@ -115,6 +116,7 @@ Pour tester avec beaucoup de données (40 essais, 50 capteurs, environ 70 Mo) : 
 | `post_csv/configurations.py` | Enregistrement des configurations et des groupes de fichiers |
 | `post_csv/graphes.py` | Tracé des courbes |
 | `post_csv/fenetre.py` | Fenêtre et boutons |
+| `post_csv/edition.py` | Réglage à la main de certaines courbes |
 | `post_csv/legende.py` | Légende à côté des graphes |
 | `post_csv/style.py` | Couleurs et apparence |
 

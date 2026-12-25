@@ -12,11 +12,12 @@ from PySide6.QtWidgets import QApplication
 
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe
 from post_csv.donnees import TEMPS
+from post_csv.edition import EditionCourbes
 from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
 from post_csv.graphes import NuagePoints
 from post_csv.legende import MARGE, hauteur_ligne, largeur_colonne
 from post_csv.reperes import Limite
-from post_csv.style import GRIS, ROUGE, nuance
+from post_csv.style import ENCRE, GRIS, ROUGE, SYMBOLES, nuance
 
 
 @pytest.fixture
@@ -748,6 +749,117 @@ def aspects(f):
         for cs in f.graphes._courbes.values()
         for c in cs
     }
+
+
+def test_modifier_des_courbes(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    composer(f, "", TEMPS, "P")
+    auto = aspects(f)
+    entrees = lambda: f.graphes.legende.entrees  # noqa: E731
+    ouvrir = lambda *cles: EditionCourbes(f, f._styles, entrees, tracer, cles)  # noqa: E731
+
+    def tracer():
+        f._enregistrer_styles()
+        f._tracer()
+
+    d = ouvrir(("fichier", "b.csv"))
+    assert [i.text() for i in d.liste.selectedItems()] == ["b"]
+    d.pastilles[ENCRE].click()
+    d.epaisseur.setValue(5)
+    d.trait.setCurrentText("Tirets")
+    d.trait.activated.emit(d.trait.currentIndex())
+    d.symbole.setCurrentText("Carrés")
+    d.symbole.activated.emit(d.symbole.currentIndex())
+    a, b = next(iter(f.graphes._courbes.values()))
+    stylo = b.element.opts["pen"]
+    assert stylo.color().name() == ENCRE and b.epaisseur == 5 and stylo.dashPattern()
+    assert b.marques and a.marques is None
+    assert aspects(f)["a.csv", "P"] == auto["a.csv", "P"]  # l'autre reste automatique
+    e = entrees()[1]
+    assert (e.couleur, e.symbole, e.ligne, e.epaisseur) == (ENCRE, "carre", True, 5) and e.trait
+    assert "(1)" in f.bouton_courbes.text()
+    assert not f.graphes.image().isNull()
+
+    # Retenu à la réouverture du dossier, et aussi dans les autres graphes.
+    f.ouvrir_dossier(f.dossier.dossier)
+    f.onglets.setCurrentIndex(1)
+    composer(f, "", "Q", "P")
+    composer(f, "", TEMPS, "P")
+    assert aspects(f)["b.csv", "P"][0] == ENCRE
+
+    d = ouvrir(("fichier", "b.csv"))
+    d.couleur_auto.click()  # la couleur seulement
+    assert aspects(f)["b.csv", "P"][0] == auto["b.csv", "P"][0] and d.epaisseur.value() == 5
+    d.regler("couleur", ENCRE)
+
+    # Mis en rouge, il est rouge ; la couleur choisie revient ensuite.
+    f.mettre_en_rouge("fichier", "b.csv")
+    assert aspects(f)["b.csv", "P"][0] == ROUGE
+    d = ouvrir(("fichier", "b.csv"))
+    assert not d.couleurs.isEnabled() and d.epaisseur.isEnabled()
+    f.mettre_en_rouge()
+    assert aspects(f)["b.csv", "P"][0] == ENCRE
+
+    # Sans trait ni points, la courbe reste visible.
+    d = ouvrir(("fichier", "b.csv"))
+    d.regler("symbole", "sans")
+    d.regler("trait", "sans")
+    b = next(iter(f.graphes._courbes.values()))[1]
+    assert isinstance(b.element, NuagePoints)
+
+    d.retablir.click()
+    assert aspects(f) == auto and not f._styles
+    assert f.bouton_courbes.text() == "Style des courbes…"
+
+    # Plusieurs lignes à la fois, puis tout remettre en automatique.
+    d.liste.selectAll()
+    d.regler("epaisseur", 4)
+    assert {c.epaisseur for c in next(iter(f.graphes._courbes.values()))} == {4}
+    d.tout_retablir.click()
+    assert aspects(f) == auto and not d.tout_retablir.isEnabled()
+
+
+def test_modifier_fichiers_et_capteurs(fenetre, monkeypatch):
+    """Quand le trait désigne le capteur, chaque ligne de légende ne règle que ce qui la concerne."""
+    f = fenetre
+    (f.dossier.dossier / "b.csv").write_text("t,P,Q\n0,4,1\n1,5,2\n2,6,3\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    composer(f, "", TEMPS, "P", "Q")
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData("superpose"))
+    entrees = {e.nom: e for e in f.graphes.legende.entrees if e.cles}
+    assert entrees["a"].reglables == {"couleur", "epaisseur"}
+    assert entrees["Q"].reglables == {"trait", "symbole", "taille"}
+    f._styles |= {
+        ("fichier", "a.csv"): {"couleur": ENCRE, "trait": "Tirets"},
+        ("capteur", "Q"): {"trait": "Continu", "symbole": "losange", "couleur": "#123456"},
+    }
+    f._tracer()
+    vus = aspects(f)
+    assert vus["a.csv", "P"] == vus["a.csv", "Q"] == (ENCRE, ())
+    assert vus["b.csv", "Q"][0] != "#123456"
+    for c in next(iter(f.graphes._courbes.values())):
+        assert bool(c.marques) == (c.capteur == "Q")
+    for nom in SYMBOLES:  # toutes les formes se dessinent, avec ou sans trait, même hors de la vue
+        f._styles["capteur", "Q"] = {"symbole": nom, "taille": 9}
+        f._styles["capteur", "P"] = {"symbole": nom, "trait": "sans"}
+        f._tracer()
+        f.graphes.image()
+        cadre(f).vb.setYRange(1e6, 2e6)
+        f.graphes.image()
+        f.graphes.vue_complete()
+
+    # Un clic droit sur une ligne de la légende ouvre la fenêtre sur cette courbe.
+    vues = []
+
+    def montrer(dialogue):
+        vues.append([i.text() for i in dialogue.liste.selectedItems()])
+
+    monkeypatch.setattr("post_csv.edition.EditionCourbes.exec", montrer)
+    f.graphes.legende.a_regler.emit([("fichier", "b.csv")])
+    f.bouton_courbes.click()
+    assert vues == [["b"], ["a  (réglé à la main)"]]
 
 
 def ajouter_essais(f, nb):

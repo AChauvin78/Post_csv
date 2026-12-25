@@ -4,10 +4,10 @@ from dataclasses import dataclass, field
 from math import ceil
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from .style import ENCRE
+from .style import ENCRE, SYMBOLES
 
 LIGNE_MIN, LIGNE_MAX = 15, 20  # hauteur d'une ligne, en pixels
 SYMBOLE = 24  # largeur réservée au trait ou à la pastille
@@ -23,7 +23,11 @@ class Entree:
     nom: str
     couleur: str = ENCRE
     trait: list | None = None
-    points: bool = False
+    ligne: bool = True  # faux : des points sans trait
+    symbole: str = ""  # points, avec ou sans trait
+    epaisseur: float | None = None  # si elle est réglée à la main
+    cles: tuple = ()  # courbes à régler depuis cette ligne, voir ZoneGraphes.tracer
+    reglables: frozenset = frozenset()  # et ce qu'on peut y régler
     titre: bool = False  # nom de groupe ou de graphe, en gras
     fichier: str | None = None
     courbes: list = field(default_factory=list)
@@ -53,6 +57,26 @@ def hauteur_ligne(nb: int, hauteur: float) -> float:
     return min(LIGNE_MAX, max(LIGNE_MIN, (hauteur - 2 * MARGE) / max(nb, 1)))
 
 
+def dessiner_symbole(peintre: QPainter, e: Entree, ligne: QRectF, couleur: QColor) -> None:
+    """Trait et point d'exemple, au début de la ligne."""
+    centre = QPointF(ligne.x() + 9, ligne.center().y())
+    if e.ligne:
+        stylo = QPen(couleur, min(e.epaisseur or (2.5 if e.trait is None else 1.5), 7))
+        stylo.setCapStyle(Qt.PenCapStyle.FlatCap)
+        if e.trait:  # longueurs en pixels, quelle que soit l'épaisseur
+            stylo.setDashPattern([v * 1.5 / stylo.widthF() for v in e.trait])
+        peintre.setPen(stylo)
+        peintre.drawLine(centre - QPointF(9, 0), centre + QPointF(9, 0))
+    if e.symbole:
+        peintre.setPen(Qt.PenStyle.NoPen)
+        peintre.setBrush(couleur)
+        sommets = SYMBOLES[e.symbole][1]
+        if sommets:
+            peintre.drawPolygon(QPolygonF([centre + QPointF(x, y) * 4 for x, y in sommets]))
+        else:
+            peintre.drawEllipse(centre, 4, 4)
+
+
 def dessiner(peintre: QPainter, entrees: list[Entree], cadre: QRectF, h: float, survol=()) -> None:
     """Dessine une colonne de légende dans le cadre, avec des lignes de hauteur h."""
     peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -63,18 +87,7 @@ def dessiner(peintre: QPainter, entrees: list[Entree], cadre: QRectF, h: float, 
         couleur = QColor(e.couleur if e.visible else MASQUE)
         decalage = 0 if e.titre else SYMBOLE
         if not e.titre:
-            milieu = ligne.center().y()
-            if e.points:
-                peintre.setPen(Qt.PenStyle.NoPen)
-                peintre.setBrush(couleur)
-                peintre.drawEllipse(QPointF(ligne.x() + 9, milieu), 4, 4)
-            else:
-                stylo = QPen(couleur, 2.5 if e.trait is None else 1.5)
-                stylo.setCapStyle(Qt.PenCapStyle.FlatCap)
-                if e.trait:
-                    stylo.setDashPattern(e.trait)
-                peintre.setPen(stylo)
-                peintre.drawLine(QPointF(ligne.x(), milieu), QPointF(ligne.x() + 18, milieu))
+            dessiner_symbole(peintre, e, ligne, couleur)
         peintre.setFont(police(e.titre))
         peintre.setPen(couleur if e.titre or not e.visible else QColor(ENCRE))
         texte = QFontMetricsF(peintre.font()).elidedText(
@@ -88,9 +101,10 @@ def dessiner(peintre: QPainter, entrees: list[Entree], cadre: QRectF, h: float, 
 
 
 class Legende(QWidget):
-    """Un clic masque les courbes de la ligne, le survol les met en avant."""
+    """Un clic masque les courbes de la ligne, un clic droit les règle, le survol les met en avant."""
 
     survolee = Signal(object)  # fichier, ou None
+    a_regler = Signal(object)  # clés des courbes de la ligne
 
     def __init__(self):
         super().__init__()
@@ -131,6 +145,11 @@ class Legende(QWidget):
         entree = self._entree(evenement.position().y())
         if entree and entree.courbes and evenement.button() == Qt.MouseButton.LeftButton:
             self.basculer(entree)
+        elif entree and entree.courbes and evenement.button() == Qt.MouseButton.RightButton:
+            # Sur le nom d'un groupe : toutes ses courbes.
+            siennes = set(entree.courbes)
+            cles = [c for e in self.entrees if e.cles and siennes >= set(e.courbes) for c in e.cles]
+            self.a_regler.emit(cles)
 
     def mouseMoveEvent(self, evenement) -> None:
         entree = self._entree(evenement.position().y())
@@ -138,7 +157,7 @@ class Legende(QWidget):
         self.setCursor(
             Qt.CursorShape.PointingHandCursor if cliquable else Qt.CursorShape.ArrowCursor
         )
-        self.setToolTip(f"{entree.nom}\nCliquer pour masquer ou afficher" if cliquable else "")
+        self.setToolTip(f"{entree.nom}\nCliquer pour masquer ou afficher, clic droit pour changer son style" if cliquable else "")
         self.survolee.emit(entree.fichier if entree and entree.visible else None)
 
     def leaveEvent(self, evenement) -> None:

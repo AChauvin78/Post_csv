@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QCursor, QFont, QImage, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QTransform
 
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
 from .donnees import TEMPS
@@ -17,7 +17,10 @@ from .style import (
     ENCRE_CLAIRE,
     FOND,
     ROUGE,
+    SANS,
+    SYMBOLES,
     TRAITS,
+    TRAITS_NOMMES,
     Attribution,
     couleur,
     gris,
@@ -34,6 +37,9 @@ ETIREMENT_MAX = 5  # largeur / hauteur d'un cadre
 PART_LEGENDE = 0.4  # largeur maximale de la légende d'une image, par rapport aux graphes
 ECHELLE_IMAGE = 2  # images deux fois plus fines que l'écran, nettes dans un document
 CAPTEUR, FICHIER, COUPLE = "capteur", "fichier", "couple"  # sens de la couleur dans un graphe
+REGLABLES = frozenset({"couleur", "epaisseur", "trait", "symbole", "taille"})
+REGLABLES_FICHIER = frozenset({"couleur", "epaisseur"})  # quand le trait désigne le capteur
+REGLABLES_CAPTEUR = REGLABLES - REGLABLES_FICHIER
 AUTRES = "Autres fichiers"  # hors des groupes comparés
 SEUL = "\0"  # devant le nom d'un fichier comparé seul, pour ne pas le confondre avec un groupe
 SEUIL_ESTOMPER = 6  # courbes par cadre : au-delà, le survol estompe les autres
@@ -45,16 +51,27 @@ class NuagePoints(pg.PlotCurveItem):
 
     TAILLE = 5  # pixels
 
-    def __init__(self, x: np.ndarray, y: np.ndarray, couleur: str):
+    def __init__(
+        self,
+        x: np.ndarray,
+        y: np.ndarray,
+        couleur: str,
+        symbole: str = "rond",
+        taille: float | None = None,
+        espacer: bool = False,
+        en_colonnes: bool = False,
+    ):
+        """`espacer` : points posés sur un trait, sans se toucher ; un par colonne si demandé."""
         valides = np.isfinite(x) & np.isfinite(y)
         x, y = x[valides], y[valides]
-        super().__init__(x, y, pen=pg.mkPen(couleur, width=self.TAILLE))
-        self._xy = x, y
+        self._diametre = taille or (self.TAILLE + 4 if espacer else self.TAILLE)
+        super().__init__(x, y, pen=pg.mkPen(couleur, width=self._diametre))
+        self._xy, self._symbole = (x, y), symbole
+        self._espacer, self._en_colonnes = espacer, en_colonnes
+        self.grossir(1)
 
     def grossir(self, facteur: float) -> None:
-        self._taille = self.TAILLE * facteur
-        self._stylo = pg.mkPen(self.opts["pen"].color(), width=self._taille)
-        self._stylo.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self._taille = self._diametre * facteur
         self.update()
 
     def paint(self, peintre, *_) -> None:
@@ -62,21 +79,67 @@ class NuagePoints(pg.PlotCurveItem):
         if not len(x):  # tout est hors de la vue : pyqtgraph échoue sur un tableau vide
             return
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
-        peintre.setPen(self._stylo)
-        peintre.drawPoints(pg.functions.arrayToQPolygonF(x, y))
+        if self._espacer:  # contour clair, pour ressortir sur le trait de même couleur
+            contour = self._taille * (1 + 3 / self._diametre)
+            self._dessiner(peintre, x, y, contour, QColor(FOND))
+        self._dessiner(peintre, x, y, self._taille, self.opts["pen"].color())
+
+    def _dessiner(self, peintre, x: np.ndarray, y: np.ndarray, taille: float, teinte: QColor):
+        sommets = SYMBOLES[self._symbole][1]
+        if sommets is None:
+            stylo = pg.mkPen(teinte, width=taille)
+            stylo.setCapStyle(Qt.PenCapStyle.RoundCap)
+            peintre.setPen(stylo)
+            peintre.drawPoints(pg.functions.arrayToQPolygonF(x, y))
+            return
+        # Forme de taille fixe à l'écran : la placer en pixels, sans l'échelle du graphe.
+        t = peintre.worldTransform()
+        rayon = taille / peintre.device().devicePixelRatioF() / 2
+        formes = np.array([*sommets, sommets[0]]) * rayon
+        xs = (x * t.m11() + t.dx())[:, None] + formes[:, 0]
+        ys = (y * t.m22() + t.dy())[:, None] + formes[:, 1]
+        relier = np.ones(xs.shape, dtype=np.int32)
+        relier[:, -1] = 0
+        chemin = pg.arrayToQPath(xs.ravel(), ys.ravel(), connect=relier.ravel())
+        chemin.setFillRule(Qt.FillRule.WindingFill)
+        peintre.save()
+        peintre.setWorldTransform(QTransform())
+        peintre.fillPath(chemin, teinte)
+        peintre.restore()
 
     def _sans_doublons(self, peintre) -> tuple[np.ndarray, np.ndarray]:
-        """Points visibles, un seul par case de 2 x 2 pixels : le rendu est le même."""
+        """Points visibles, un seul par case de 2 x 2 pixels : le rendu est le même.
+
+        Sur un trait, les cases sont plus grandes pour que les points restent séparés.
+        """
         x, y = self._xy
         t, cadre = peintre.worldTransform(), peintre.viewport()
         px, py = x * t.m11() + t.dx(), y * t.m22() + t.dy()
         n = self._taille
         visibles = (px > -n) & (px < cadre.width() + n) & (py > -n) & (py < cadre.height() + n)
         x, y = x[visibles], y[visibles]
-        colonnes = (px[visibles] // 2).astype(np.int64)
-        lignes = (py[visibles] // 2).astype(np.int64)
+        case = 3 * self._diametre if self._espacer else 2
+        # Cases fixes par rapport aux données : les points ne sautent pas quand on déplace la vue.
+        colonnes = (x * t.m11() // case).astype(np.int64)
+        lignes = (y * t.m22() // case).astype(np.int64)
+        if self._en_colonnes:
+            lignes[:] = 0
+        colonnes -= colonnes.min(initial=0)
+        lignes -= lignes.min(initial=0)
         _, indices = np.unique(colonnes * 1_000_000 + lignes, return_index=True)
         return x[indices], y[indices]
+
+
+@dataclass
+class Aspect:
+    """Style d'une courbe, automatique puis corrigé par les réglages faits à la main."""
+
+    couleur: str
+    trait: list | None = None
+    ligne: bool = True
+    symbole: str = ""
+    epaisseur: float | None = None  # None : selon le nombre de points
+    taille: float | None = None
 
 
 @dataclass(eq=False)
@@ -87,12 +150,16 @@ class Courbe:
     y: np.ndarray
     x_croissant: bool
     element: pg.GraphicsObject | None = None  # objet affiché dans le graphe
-    epaisseur: int = 2
+    marques: NuagePoints | None = None  # points posés sur le trait
+    epaisseur: float = 2
+    rapide: bool = False  # trait d'un pixel réel, pour les gros fichiers
     vue: pg.ViewBox | None = None  # celle de l'axe de gauche ou de droite
     rouge: bool = False  # mise en avant demandée : devant les autres
 
-    def grossir(self, facteur: float) -> None:
+    def grossir(self, facteur: float, facteur_marques: float = 1) -> None:
         """Les traits se mesurent en pixels réels : les adapter à la finesse de l'image."""
+        if self.marques:
+            self.marques.grossir(facteur_marques)
         if isinstance(self.element, NuagePoints):
             self.element.grossir(facteur)
         else:
@@ -222,6 +289,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._survol = None
         self._en_avant: str | None = None  # fichier survolé
         self._groupes: dict[str, str] | None = None
+        self._styles: dict[tuple, dict] = {}
         self._rouges: frozenset[str] = frozenset()
         self._nom_rouge = ""
         self._titre_temps = TEMPS
@@ -242,12 +310,15 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         seuls: Iterable[str] = (),
         rouges: frozenset[str] = frozenset(),
         nom_rouge: str = "",
+        styles: dict[tuple, dict] | None = None,
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
         `groupes` ({fichier: groupe}) donne une famille de couleurs à chaque groupe.
         Les fichiers `seuls` ont chacun la leur, même s'ils sont aussi dans un groupe.
         `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
+        `styles` : réglages à la main, par fichier (FICHIER, f), par capteur (CAPTEUR, c) ou par
+        courbe (COUPLE, f, c), selon ce que désigne sa ligne de légende.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
         garder = limites == self._limites
@@ -257,7 +328,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             seuls = {f: SEUL + f for f in seuls}
             groupes = {f: g for f, g in groupes.items() if f not in seuls} | seuls
         self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
-        self._rouges, self._nom_rouge = rouges, nom_rouge
+        self._rouges, self._nom_rouge, self._styles = rouges, nom_rouge, styles or {}
         self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
         self._rangs, tailles = {}, dict.fromkeys(self._numeros_groupes, 0)
         for f, g in (groupes or {}).items():  # rang stable, même si des fichiers sont décochés
@@ -385,6 +456,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 c.epaisseur = 1 if fin else 2
                 if c.rouge and rouges and not rouge_fin:
                     c.epaisseur = 3
+                c.rapide = c.epaisseur == 1
                 self._ajouter_courbe(cadre, c, graphe)
                 self._ajuster_trait(c, self._finesse)
 
@@ -425,7 +497,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             encre = ENCRE
             if droite and len(seuls.get(cote, ())) == 1 and self._sens_couleur(graphe) == CAPTEUR:
                 # La couleur désigne le capteur : l'axe prend celle de sa courbe.
-                encre = couleur(self._numeros_capteurs[graphe.nom][seuls[cote][0]])
+                sienne = next(c for c in courbes if c.capteur == seuls[cote][0])
+                encre = self._aspect(sienne, graphe).couleur
                 axe.setTextPen(encre)
             if titre:
                 axe.setLabel(html.escape(titre), color=encre)
@@ -484,6 +557,35 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
         return couleur(self._numeros_fichiers[c.fichier]), trait
 
+    def _separe(self, graphe: Graphe) -> bool:
+        """Vrai si la couleur désigne le fichier et le trait le capteur, chacun sur sa ligne."""
+        plusieurs = len(graphe.y) > 1 and graphe.disposition != PAR_CAPTEUR
+        return plusieurs and self._sens_couleur(graphe) == FICHIER
+
+    def _aspect(self, c: Courbe, graphe: Graphe) -> Aspect:
+        teinte, trait = self._style(c, graphe)
+        a = Aspect(teinte, trait, not graphe.points, "rond" if graphe.points else "")
+        sens = self._sens_couleur(graphe)
+        if self._separe(graphe):
+            du_fichier = self._styles.get((FICHIER, c.fichier), {})
+            du_capteur = self._styles.get((CAPTEUR, c.capteur), {})
+            regle = {p: v for p, v in du_fichier.items() if p in REGLABLES_FICHIER}
+            regle |= {p: v for p, v in du_capteur.items() if p in REGLABLES_CAPTEUR}
+        else:
+            cle = {CAPTEUR: (CAPTEUR, c.capteur), FICHIER: (FICHIER, c.fichier)}.get(sens)
+            regle = self._styles.get(cle or (COUPLE, c.fichier, c.capteur), {})
+        if "couleur" in regle and not (c.rouge and sens != CAPTEUR):
+            a.couleur = regle["couleur"]
+        if "trait" in regle:
+            a.ligne = regle["trait"] != SANS
+            a.trait = TRAITS_NOMMES.get(regle["trait"])
+        if "symbole" in regle:
+            a.symbole = "" if regle["symbole"] == SANS else regle["symbole"]
+        if not a.ligne and not a.symbole:
+            a.symbole = "rond"  # ni trait ni points : la courbe disparaîtrait
+        a.epaisseur, a.taille = regle.get("epaisseur"), regle.get("taille")
+        return a
+
     def _entrees(self, noms: list[str]) -> list[Entree]:
         """Légende commune à ces graphes : une seule ligne par fichier, même s'il est dans tous."""
         par_graphe = {n: [] for n in noms}
@@ -509,11 +611,21 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 for y in graphe.y:
                     siennes = [c for c in courbes if c.capteur == y]
                     if siennes:
-                        teinte, trait = self._style(siennes[0], graphe)
-                        teinte = teinte if sens[n] == CAPTEUR else ENCRE
-                        points = graphe.points
-                        nom = y + self._cote(siennes[0])
-                        lignes.append(Entree(nom, teinte, trait, points, courbes=siennes))
+                        a = self._aspect(siennes[0], graphe)
+                        propre = sens[n] == CAPTEUR
+                        lignes.append(
+                            Entree(
+                                y + self._cote(siennes[0]),
+                                a.couleur if propre else ENCRE,
+                                a.trait,
+                                a.ligne,
+                                a.symbole,
+                                a.epaisseur if propre else None,
+                                cles=((CAPTEUR, y),),
+                                reglables=REGLABLES if propre else REGLABLES_CAPTEUR,
+                                courbes=siennes,
+                            )
+                        )
             entrees += [Entree(titre, titre=True)] if titre and lignes else []
             entrees += lignes
         return entrees
@@ -531,6 +643,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         """Une ligne par fichier (ou par courbe), le rouge en tête puis groupe par groupe."""
         lignes: dict = {}
         sections: dict[str, list[Courbe]] = {}
+        separe = all(self._separe(self._graphes[n]) for n in noms)
         for c in courbes:
             groupe = (self._groupes or {}).get(c.fichier, AUTRES) if self._groupes else ""
             section = "" if c.rouge else groupe
@@ -540,15 +653,24 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             cle = (section, nom, capteur)
             if cle not in lignes:
                 graphe = next(g for g in map(self._graphes.get, noms) if c.capteur in g.y)
-                teinte, trait = self._style(c, graphe)
+                a = self._aspect(c, graphe)
+                if self._separe(graphe):  # le trait et les points sont sur la ligne du capteur
+                    a.trait, a.ligne, a.symbole = None, True, ""
                 lignes[cle] = Entree(
                     f"{nom} · {capteur}{self._cote(c)}" if capteur else nom,
-                    teinte,
-                    trait if avec_capteur else None,
-                    graphe.points,
+                    a.couleur,
+                    a.trait,
+                    a.ligne,
+                    a.symbole,
+                    a.epaisseur,
+                    reglables=(REGLABLES_FICHIER if separe else REGLABLES)
+                    - ({"couleur"} if c.rouge else set()),
                     fichier=c.fichier,
                 )
             entree = lignes[cle]
+            reglee = (COUPLE, c.fichier, c.capteur) if avec_capteur else (FICHIER, c.fichier)
+            if reglee not in entree.cles:
+                entree.cles += (reglee,)
             entree.courbes.append(c)
             if entree.fichier != c.fichier:
                 entree.fichier = None  # groupe entier en rouge
@@ -571,10 +693,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         """Même épaisseur apparente à l'écran, agrandi ou non par Windows, et dans une image."""
         points = isinstance(c.element, NuagePoints)
         if devant:
-            c.grossir(finesse * (1.5 if points else max(3, c.epaisseur + 1) / c.epaisseur))
+            facteur = 1.5 if points else max(3, c.epaisseur + 1) / c.epaisseur
+            c.grossir(finesse * facteur, finesse * 1.5)
             return
-        rapide = c.epaisseur == 1 and not points
-        c.grossir(1 if rapide else finesse)
+        c.grossir(1 if c.rapide and not points else finesse, finesse)
 
     def _allonger(self, c: Courbe, cadre: pg.PlotItem) -> float:
         """Allonge les tirets d'une mesure bruitée, dont le tracé en zigzag les rendrait invisibles.
@@ -606,25 +728,33 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         return 3 if (self._groupes or {}).get(c.fichier, "").startswith(SEUL) else 0
 
     def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe) -> None:
-        teinte, trait = self._style(c, graphe)
-        if graphe.points:
-            c.element = NuagePoints(c.x, c.y, teinte)
+        a = self._aspect(c, graphe)
+        trait = a.trait
+        if a.epaisseur:
+            c.epaisseur, c.rapide = a.epaisseur, False
+        if not a.ligne:
+            c.element = NuagePoints(c.x, c.y, a.couleur, a.symbole, a.taille)
             c.element.setZValue(self._plan(c))
             (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
             return
         if trait:
-            facteur = self._allonger(c, cadre) * 2 / c.epaisseur
+            facteur = self._allonger(c, cadre) * 2 / min(c.epaisseur, 3)
             trait = [v * facteur for v in trait]
-        stylo = pg.mkPen(teinte, width=c.epaisseur, dash=trait)
+        stylo = pg.mkPen(a.couleur, width=c.epaisseur, dash=trait)
         c.element = pg.PlotDataItem(c.x, c.y, connect="finite", pen=stylo)
         (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
         c.element.setZValue(self._plan(c))
-        if c.rouge and trait is None:
+        if trait is None and (c.rouge or c.epaisseur > 2):
             c.element.curve.setSegmentedLineMode("on")  # trait épais bien plus rapide à dessiner
         if c.x_croissant:
             # Affichage fluide des gros fichiers, sans perdre les pics.
             c.element.setClipToView(True)
             c.element.setDownsampling(auto=True, method="peak")
+        if a.symbole:
+            c.marques = NuagePoints(
+                c.x, c.y, a.couleur, a.symbole, a.taille, espacer=True, en_colonnes=c.x_croissant
+            )
+            c.marques.setParentItem(c.element)  # masqué, estompé et mis devant avec le trait
 
     # ------------------------------------------------------------------- zoom
 
