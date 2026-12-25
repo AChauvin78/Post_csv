@@ -1,5 +1,6 @@
 """Onglet « Histogramme » : valeurs clés des capteurs, en barres et en tableau."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from math import ceil, floor, isfinite, log10
@@ -9,12 +10,14 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QToolTip, QWidget
 
 from .calculs import VALEURS, Cles
+from .configurations import PAR_GROUPE, Histogramme
 from .legende import police
 from .style import ENCRE, ENCRE_CLAIRE, FOND, ROUGE
 
 NOM_MAX = 260  # largeur au-delà de laquelle le milieu d'un nom est coupé
 PANNEAU_MIN = 250  # largeur d'un capteur
 LIGNE_MIN, LIGNE_MAX = 17, 44
+NOM = 24  # hauteur du nom de l'histogramme
 TITRE, AXE, ESPACE = 26, 22, 14  # hauteurs au-dessus et au-dessous des barres d'un capteur
 MARGE = 10
 GRILLE = "#e6e9ee"
@@ -56,28 +59,27 @@ class ZoneBarres(QWidget):
         self.lignes: list[Ligne] = []
         self.capteurs: list[str] = []
         self.valeur, self.barres_ecart, self.depuis_zero = "moyenne", True, True
-        self.note = ""
+        self.par_groupe = False
+        self.titre = self.note = ""
         self._survolee: Ligne | None = None
         self.setMouseTracking(True)
 
-    def remplir(
-        self,
-        lignes: list[Ligne],
-        capteurs: list[str],
-        valeur: str,
-        barres_ecart: bool,
-        depuis_zero: bool,
-        note: str,
-    ) -> None:
-        self.lignes, self.capteurs, self.valeur, self.note = lignes, capteurs, valeur, note
-        self.barres_ecart = barres_ecart and valeur == "moyenne"
-        self.depuis_zero, self._survolee = depuis_zero, None
-        self.ajuster()
+    def remplir(self, lignes: list[Ligne], histogramme: Histogramme, note: str) -> None:
+        self.lignes, self.note, self._survolee = lignes, note, None
+        self.capteurs, self.valeur = list(histogramme.y), histogramme.valeur
+        self.par_groupe, self.depuis_zero = histogramme.barre == PAR_GROUPE, histogramme.zero
+        self.barres_ecart = histogramme.ecart and self.valeur == "moyenne"
+        # Le nom du seul capteur est déjà au-dessus de ses barres.
+        self.titre = "" if self.capteurs == [histogramme.nom] else histogramme.nom
         self.update()
 
     @property
     def vide(self) -> bool:
-        return not any(ligne.cles for ligne in self.lignes)
+        return not any(c in ligne.cles for ligne in self.lignes for c in self.capteurs)
+
+    @property
+    def _haut(self) -> int:
+        return MARGE + (NOM if self.titre else 0)
 
     # ----------------------------------------------------------- disposition
 
@@ -97,20 +99,23 @@ class ZoneBarres(QWidget):
         note = QFontMetricsF(police()).boundingRect(
             QRectF(0, 0, largeur - 2 * MARGE, 1000), Qt.TextFlag.TextWordWrap, self.note
         ).height() + MARGE
-        libre = hauteur - 2 * MARGE - note - rangees * (TITRE + AXE + ESPACE)
+        libre = hauteur - self._haut - MARGE - note - rangees * (TITRE + AXE + ESPACE)
         h = libre / max(1, rangees * len(self.lignes))
         return par_rangee, min(LIGNE_MAX, max(LIGNE_MIN, h)), note
 
     def _hauteur(self, par_rangee: int, h: float, note: float) -> int:
         rangees = ceil(len(self.capteurs) / par_rangee)
-        return ceil(rangees * (TITRE + len(self.lignes) * h + AXE + ESPACE) + note + 2 * MARGE)
+        return ceil(rangees * (TITRE + len(self.lignes) * h + AXE + ESPACE) + note + self._haut + MARGE)
 
-    def ajuster(self) -> None:
-        """Hauteur nécessaire dans la zone de défilement."""
-        cadre = self.parentWidget()
-        largeur = cadre.width() if cadre else self.width()
+    def ajuster(self, largeur: int) -> None:
+        """Hauteur nécessaire pour cette largeur, dans la zone de défilement."""
         par_rangee, _, note = self._disposer(largeur, 0)
         self.setMinimumHeight(self._hauteur(par_rangee, LIGNE_MIN, note))
+
+    @property
+    def poids(self) -> int:
+        """Part de la hauteur à donner à cet histogramme quand il y en a plusieurs."""
+        return max(1, len(self.lignes) * ceil(len(self.capteurs) / 3))
 
     # ----------------------------------------------------------------- dessin
 
@@ -137,12 +142,8 @@ class ZoneBarres(QWidget):
         """Demi-longueur de la barre d'écart-type."""
         if not self.barres_ecart:
             return 0.0
-        ecart = cles.dispersion if self._par_groupe else cles.ecart
+        ecart = cles.dispersion if self.par_groupe else cles.ecart
         return ecart if isfinite(ecart) else 0.0
-
-    @property
-    def _par_groupe(self) -> bool:
-        return any(ligne.essais for ligne in self.lignes)
 
     def dessiner(self, peintre: QPainter, largeur: float, hauteur: float, survol=None) -> None:
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -150,8 +151,11 @@ class ZoneBarres(QWidget):
         noms = self._largeur_noms()
         l_panneau = (largeur - 2 * MARGE - noms) / par_rangee
         bloc = TITRE + len(self.lignes) * h + AXE + ESPACE
+        if self.titre:
+            place = QRectF(MARGE, MARGE - 4, largeur - 2 * MARGE, NOM)
+            self._ecrire(peintre, place, self.titre, ENCRE, Qt.AlignmentFlag.AlignHCenter, True)
         for debut in range(0, len(self.capteurs), par_rangee):
-            y0 = MARGE + debut // par_rangee * bloc + TITRE
+            y0 = self._haut + debut // par_rangee * bloc + TITRE
             for i, ligne in enumerate(self.lignes):
                 y = y0 + i * h
                 if ligne is survol:
@@ -168,7 +172,7 @@ class ZoneBarres(QWidget):
                 self._dessiner_capteur(peintre, capteur, cadre, h)
         peintre.setFont(police())
         peintre.setPen(QColor(ENCRE_CLAIRE))
-        bas = MARGE + ceil(len(self.capteurs) / par_rangee) * bloc
+        bas = self._haut + ceil(len(self.capteurs) / par_rangee) * bloc
         peintre.drawText(
             QRectF(MARGE, bas, largeur - 2 * MARGE, note), Qt.TextFlag.TextWordWrap, self.note
         )
@@ -260,22 +264,6 @@ class ZoneBarres(QWidget):
         self.dessiner(peintre, self.width(), self.height(), self._survolee)
         peintre.end()
 
-    def image(self, largeur: int | None = None, hauteur: int | None = None) -> QImage:
-        """Image à la taille donnée, sinon celle de l'écran ; plus haute s'il le faut."""
-        largeur, hauteur = largeur or self.width(), hauteur or self.height()
-        hauteur = self._hauteur(*self._disposer(largeur, hauteur))
-        echelle = min(ECHELLE_IMAGE, HAUTEUR_IMAGE_MAX / hauteur)
-        image = QImage(QSize(largeur, hauteur) * echelle, QImage.Format.Format_RGB32)
-        image.fill(FOND)
-        points_par_metre = round(96 * echelle / 0.0254)
-        image.setDotsPerMeterX(points_par_metre)
-        image.setDotsPerMeterY(points_par_metre)
-        peintre = QPainter(image)
-        peintre.setTransform(peintre.transform().scale(echelle, echelle))
-        self.dessiner(peintre, largeur, hauteur)
-        peintre.end()
-        return image
-
     # ----------------------------------------------------------------- survol
 
     def reperer(self, x: float, y: float) -> tuple[Ligne | None, str]:
@@ -283,7 +271,7 @@ class ZoneBarres(QWidget):
         if not self.capteurs or not self.lignes:
             return None, ""
         par_rangee, h, _ = self._disposer(self.width(), self.height())
-        rangee, reste = divmod(y - MARGE, TITRE + len(self.lignes) * h + AXE + ESPACE)
+        rangee, reste = divmod(y - self._haut, TITRE + len(self.lignes) * h + AXE + ESPACE)
         i = int((reste - TITRE) // h)
         noms = self._largeur_noms()
         j = int((x - MARGE - noms) // ((self.width() - 2 * MARGE - noms) / par_rangee))
@@ -319,6 +307,81 @@ class ZoneBarres(QWidget):
         self._survolee = None
         self.update()
         super().leaveEvent(evenement)
+
+
+class ZoneHistogrammes(QWidget):
+    """Un ou plusieurs histogrammes, l'un sous l'autre."""
+
+    def __init__(self):
+        super().__init__()
+        self.zones: list[ZoneBarres] = []
+
+    def remplir(self, contenus: Iterable[tuple[list[Ligne], Histogramme, str]]) -> None:
+        contenus = list(contenus)
+        while len(self.zones) < len(contenus):
+            self.zones.append(ZoneBarres())
+            self.zones[-1].setParent(self)
+            self.zones[-1].show()
+        while len(self.zones) > len(contenus):
+            zone = self.zones.pop()
+            zone.setParent(None)
+            zone.deleteLater()
+        for zone, contenu in zip(self.zones, contenus, strict=True):
+            zone.remplir(*contenu)
+        self.ajuster()
+
+    def ajuster(self) -> None:
+        cadre = self.parentWidget()
+        for zone in self.zones:
+            zone.ajuster(cadre.width() if cadre else self.width())
+        self.setMinimumHeight(sum(zone.minimumHeight() for zone in self.zones))
+        self._placer()
+
+    def _placer(self) -> None:
+        """Partage la hauteur selon le nombre de barres, sans descendre sous le minimum de chacun."""
+        libre = max(0, self.height() - self.minimumHeight())
+        total, y = sum(zone.poids for zone in self.zones), 0
+        for zone in self.zones:
+            h = zone.minimumHeight() + libre * zone.poids // total
+            zone.setGeometry(0, y, self.width(), h)
+            y += h
+
+    def resizeEvent(self, evenement) -> None:
+        super().resizeEvent(evenement)
+        self._placer()
+
+    @property
+    def vide(self) -> bool:
+        return all(zone.vide for zone in self.zones)
+
+    def image(self, largeur: int | None = None, hauteur: int | None = None) -> QImage:
+        """Image à la taille donnée, sinon celle de l'écran ; plus haute s'il le faut."""
+        zones = [z for z in self.zones if not z.vide]
+        largeur = largeur or self.width()
+        tailles = []
+        for z in zones:
+            h = hauteur // len(zones) if hauteur else z.height()
+            tailles.append(z._hauteur(*z._disposer(largeur, h)))
+        total = max(1, sum(tailles))
+        echelle = min(ECHELLE_IMAGE, HAUTEUR_IMAGE_MAX / total)
+        image = QImage(QSize(largeur, total) * echelle, QImage.Format.Format_RGB32)
+        image.fill(FOND)
+        points_par_metre = round(96 * echelle / 0.0254)
+        image.setDotsPerMeterX(points_par_metre)
+        image.setDotsPerMeterY(points_par_metre)
+        peintre = QPainter(image)
+        peintre.scale(echelle, echelle)
+        for z, h in zip(zones, tailles, strict=True):
+            peintre.save()
+            z.dessiner(peintre, largeur, h)
+            peintre.restore()
+            peintre.translate(0, h)
+        peintre.end()
+        return image
+
+    def exporter_png(self, chemin: str, largeur: int | None = None, hauteur: int | None = None):
+        if not self.image(largeur, hauteur).save(chemin, "PNG"):
+            raise OSError(f"impossible d'écrire {chemin}")
 
 
 # --------------------------------------------------------------------- tableau

@@ -11,10 +11,17 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from post_csv.capteurs import EditionCalcules, ReglageLissage
-from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe
+from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe, Histogramme
 from post_csv.donnees import TEMPS
 from post_csv.edition import EditionCourbes
-from post_csv.fenetre import CONFIG_AUTO, COURBES, HISTOGRAMME, FenetrePrincipale
+from post_csv.fenetre import (
+    CONFIG_AUTO,
+    CONFIG_AUTO_HISTOGRAMMES,
+    COURBES,
+    HISTOGRAMME,
+    FenetrePrincipale,
+    SerieHistogrammes,
+)
 from post_csv.graphes import NuagePoints
 from post_csv.legende import MARGE, hauteur_ligne, largeur_colonne
 from post_csv.reperes import Limite
@@ -1083,22 +1090,27 @@ def test_axe_x_commun_couvre_tous_les_cadres(fenetre):
 
 def histogramme(f, *capteurs):
     f.mode.setCurrentIndex(HISTOGRAMME)
+    f.onglets.setCurrentIndex(1)  # « Composer »
     cocher(f.liste_capteurs, *capteurs)
 
 
+def barres(f):
+    return f.histogrammes.zones[0]
+
+
 def moyennes(f, capteur):
-    return {e.nom: e.cles[capteur].moyenne for e in f.barres.lignes if capteur in e.cles}
+    return {e.nom: e.cles[capteur].moyenne for e in barres(f).lignes if capteur in e.cles}
 
 
 def test_histogramme_par_essai(fenetre):
     f = fenetre
     cocher(f.liste_fichiers, "a.csv", "b.csv")
-    f.mode.setCurrentIndex(HISTOGRAMME)
+    histogramme(f)
     assert "capteurs" in f.message_vide.text() and not f.message_vide.isHidden()
     cocher(f.liste_capteurs, "P", "Q")
     assert moyennes(f, "P") == {"a": 2, "b": 5}
     assert moyennes(f, "Q") == {"a": 20}
-    assert f.barres.lignes[1].absents == {"Q": "capteur absent"}
+    assert barres(f).lignes[1].absents == {"Q": "capteur absent"}
     assert not f.defilement_barres.isHidden() and f.defilement.isHidden()
     # Limites communes avec les courbes ; b n'a pas de H1.
     f.debut.definir(Limite("H1"))
@@ -1116,7 +1128,7 @@ def test_histogramme_par_essai(fenetre):
     cadre(f).setXRange(0.5, 1.5, padding=0)
     couleurs = {e.nom: e.couleur for e in f.graphes.legende.entrees}
     f.mode.setCurrentIndex(HISTOGRAMME)
-    assert {e.nom: e.couleur for e in f.barres.lignes} == couleurs
+    assert {e.nom: e.couleur for e in barres(f).lignes} == couleurs
     f.mode.setCurrentIndex(COURBES)
     assert cadre(f).vb.viewRange()[0] == pytest.approx([0.5, 1.5])
 
@@ -1127,18 +1139,18 @@ def test_histogramme_par_groupe(fenetre):
         cocher(f.liste_fichiers, *fichiers)
         f.enregistrer_groupe(nom)
     histogramme(f, "P")
-    f.choix_barre.setCurrentIndex(f.choix_barre.findData("groupe"))
+    f.reglages_histogramme.barre.setCurrentIndex(f.reglages_histogramme.barre.findData("groupe"))
     assert moyennes(f, "P") == {"A (1)": 2, "Tous (2)": 3.5}
-    f.choix_valeur.setCurrentIndex(f.choix_valeur.findData("mini"))
-    assert f.barres.lignes[1].cles["P"].mini == 1
+    f.reglages_histogramme.valeur.setCurrentIndex(f.reglages_histogramme.valeur.findData("mini"))
+    assert barres(f).lignes[1].cles["P"].mini == 1
     f.mettre_en_rouge("groupe", "A")
-    assert [e.couleur == ROUGE for e in f.barres.lignes] == [True, False]
+    assert [e.couleur == ROUGE for e in barres(f).lignes] == [True, False]
     f.comparer(["A"], ["b.csv"])
     assert moyennes(f, "P") == {"b": 5, "A (1)": 2}
-    f.choix_barre.setCurrentIndex(0)
-    assert [(e.nom, e.titre) for e in f.barres.lignes] == [("b", False), ("A", True), ("a", False)]
+    f.reglages_histogramme.barre.setCurrentIndex(0)
+    assert [(e.nom, e.titre) for e in barres(f).lignes] == [("b", False), ("A", True), ("a", False)]
     f.comparer(["A", "Tous"])
-    f.choix_barre.setCurrentIndex(1)  # un fichier compte dans tous ses groupes
+    f.reglages_histogramme.barre.setCurrentIndex(1)  # un fichier compte dans tous ses groupes
     assert moyennes(f, "P") == {"A (1)": 2, "Tous (2)": 3.5}
     f.liste_fichiers._cocher_visibles(False)
     assert not f.message_vide.isHidden()
@@ -1153,14 +1165,14 @@ def test_histogramme_dessin(fenetre, valeur):
     f.actualiser()
     cocher(f.liste_fichiers, *f.dossier.fichiers)
     histogramme(f, *f.dossier.capteurs)
-    f.choix_valeur.setCurrentIndex(f.choix_valeur.findData(valeur))
+    f.reglages_histogramme.valeur.setCurrentIndex(f.reglages_histogramme.valeur.findData(valeur))
     for zero in (True, False):
-        f.depuis_zero.setChecked(zero)
+        f.reglages_histogramme.zero.setChecked(zero)
         for barre in (0, 1):
-            f.choix_barre.setCurrentIndex(barre)
+            f.reglages_histogramme.barre.setCurrentIndex(barre)
             QApplication.processEvents()
-            assert not f.barres.image().isNull()
-            assert not f.barres.image(300, 200).isNull()
+            assert not f.histogrammes.image().isNull()
+            assert not f.histogrammes.image(300, 200).isNull()
 
 
 def test_histogramme_survol_tableau_et_excel(fenetre, tmp_path):
@@ -1169,11 +1181,11 @@ def test_histogramme_survol_tableau_et_excel(fenetre, tmp_path):
     cocher(f.liste_fichiers, "a.csv", "b.csv")
     histogramme(f, "P", "Q")
     QApplication.processEvents()
-    x, y = f.barres.width() - 60, 10 + 26 + 5
-    essai, capteur = f.barres.reperer(x, y)
+    x, y = barres(f).width() - 60, 10 + 26 + 5
+    essai, capteur = barres(f).reperer(x, y)
     assert (essai.nom, capteur) == ("a", "Q")
-    assert "Moyenne : 20" in f.barres.bulle(essai, capteur)
-    assert f.barres.reperer(5, 5) == (None, "")
+    assert "Moyenne : 20" in barres(f).bulle(essai, capteur)
+    assert barres(f).reperer(5, 5) == (None, "")
     f.bouton_copier.click()
     assert not QApplication.clipboard().image().isNull()
 
@@ -1197,12 +1209,12 @@ def test_histogramme_retenu(fenetre):
     f = fenetre
     cocher(f.liste_fichiers, "a.csv")
     histogramme(f, "Q")
-    f.depuis_zero.setChecked(False)
-    f.choix_valeur.setCurrentIndex(3)
+    f.reglages_histogramme.zero.setChecked(False)
+    f.reglages_histogramme.valeur.setCurrentIndex(3)
     g = FenetrePrincipale(f.dossier.dossier, f.reglages)
     assert g.mode.currentIndex() == COURBES
     assert g.liste_capteurs.coches() == ["Q"]
-    assert g.choix_valeur.currentData() == "maxi" and not g.depuis_zero.isChecked()
+    assert g.reglages_histogramme.valeur.currentData() == "maxi" and not g.reglages_histogramme.zero.isChecked()
     g.close()
 
 
@@ -1227,7 +1239,7 @@ def test_lissage_affiche_et_signale(fenetre):
     f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
     assert "P (lissé 2 s)" in " ".join(legende(f))
     histogramme(f, "P")  # valeurs clés sur les mesures brutes
-    assert f.barres.lignes[0].cles["P"].maxi == 3
+    assert barres(f).lignes[0].cles["P"].maxi == 3
     f.mode.setCurrentIndex(COURBES)
     dialogue.duree.setValue(0)
     assert f._lissages == {} and "lissé" not in " ".join(legende(f))
@@ -1276,7 +1288,7 @@ def test_capteur_calcule_partout(fenetre, monkeypatch):
     assert "Double" in g.dossier.capteurs
     g.close()
     d.supprimer("Somme")
-    assert f.dossier.capteurs == ["P", "Q", "R"] and f.barres.vide
+    assert f.dossier.capteurs == ["P", "Q", "R"] and f.histogrammes.vide
     d.close()
 
 
@@ -1289,3 +1301,145 @@ def test_formules_illisibles(fenetre, monkeypatch):
     assert "illisible" in messages[0]
     fenetre._ouvrir_calcules()  # sans effet : ne pas écraser le fichier
     assert chemin.read_text() == '{"X": "[P"}'
+
+
+# ---------------------------------------------------------- configurations d'histogrammes
+
+
+def noms_graphes(f):
+    return [f.liste_graphes.item(i).text() for i in range(f.liste_graphes.count())]
+
+
+def titres(f):
+    return [z.capteurs for z in f.histogrammes.zones]
+
+
+def test_configurations_d_histogrammes(fenetre, tmp_path):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.onglets.setCurrentIndex(0)
+    f.creer_config("Courbes", [Graphe("P", y=["P"])])
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    # Toujours proposée : un histogramme par capteur. R manque dans a.csv, on ne s'y arrête pas.
+    assert f.choix_config.currentText() == CONFIG_AUTO_HISTOGRAMMES
+    assert noms_graphes(f) == ["P", "Q", "R"] and titres(f) == [["P"]]
+    f.bouton_suivant.click()
+    assert titres(f) == [["Q"]] and not f.bouton_suivant.isEnabled()
+    f.bouton_precedent.click()
+    assert titres(f) == [["P"]] and f.position.text() == "1 / 3"
+
+    # Composer puis ajouter, comme pour un graphe.
+    f.creer_config("Bilan")
+    f.fin.definir(Limite("H1"))
+    f.memoriser_config()
+    histogramme(f, "P", "Q")
+    f.reglages_histogramme.valeur.setCurrentIndex(3)
+    f.enregistrer_graphe()
+    assert f.onglets.currentIndex() == 0
+    assert noms_graphes(f) == ["P, Q - Maximum par essai"]
+    f._ajouter_a_la_config([Histogramme(y=["P"], barre="groupe"), Histogramme(y=["P"], barre="groupe")])
+    assert noms_graphes(f)[1:] == ["P - Moyenne par groupe", "P - Moyenne par groupe (2)"]
+    assert f.liste_fichiers.coches() == ["a.csv"]
+
+    # Plusieurs à la fois, en image et en tableau.
+    f.liste_graphes.selectAll()
+    assert titres(f) == [["P", "Q"], ["P"], ["P"]]
+    QApplication.processEvents()
+    assert not f.histogrammes.image().isNull()
+    f.bouton_tableau.setChecked(True)
+    assert f.tableau.rowCount() == 2
+    f.bouton_barres.setChecked(True)
+
+    # Modifier ne change que celui-là.
+    choisir_graphes(f, "P - Moyenne par groupe")
+    f._modifier_graphe()
+    assert f.onglets.currentIndex() == 1 and f.liste_capteurs.coches() == ["P"]
+    f.reglages_histogramme.zero.setChecked(False)
+    f.enregistrer_graphe(remplacer=True)
+    assert [h.zero for h in f._config().graphes] == [True, False, True]
+
+    # Export de toute la configuration.
+    dossier, nb, sans = f.exporter_config(tmp_path / "export")
+    assert (nb, sans) == (3, [])
+    assert sorted(p.name for p in dossier.iterdir())[0] == "1 - P, Q - Maximum par essai.png"
+
+    # Les graphes et leurs configurations n'ont pas bougé ; tout est retrouvé à l'ouverture.
+    f.mode.setCurrentIndex(COURBES)
+    assert f.choix_config.currentText() == "Courbes" and noms_graphes(f) == ["P"]
+    assert f.fin.valeur() == Limite()
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert f.fin.valeur() == Limite("H1")
+    g = FenetrePrincipale(f.dossier.dossier, f.reglages)
+    assert g.choix_config.currentText() == "Courbes"
+    g.mode.setCurrentIndex(HISTOGRAMME)
+    assert g.choix_config.currentText() == "Bilan" and len(g._config().graphes) == 3
+    assert g.fin.valeur() == Limite("H1")
+    g.close()
+
+
+def test_serie_d_histogrammes(fenetre):
+    d = SerieHistogrammes(fenetre, ["P", "Q"], [Histogramme("x", ["P"])])
+    assert d.liste.coches() == ["Q"]  # celui de P existe déjà
+    d.reglages.valeur.setCurrentIndex(1)
+    assert [(h.y, h.valeur) for h in d.choisis()] == [(["P"], "ecart"), (["Q"], "ecart")]
+    d.close()
+
+
+def test_histogrammes_illisibles(fenetre, monkeypatch):
+    f = fenetre
+    chemin = f.dossier.dossier / "post_csv_histogrammes.json"
+    texte = '{"X": {"graphes": [{"nom": "a", "valeur": "?"}], "debut": {}, "fin": {}}}'
+    chemin.write_text(texte)
+    messages = []
+    monkeypatch.setattr("post_csv.fenetre.QMessageBox.warning", lambda *a: messages.append(a[-1]))
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert "illisible" in messages[0] and f.configurations is not None
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert f.configurations is None and noms_graphes(f) == ["P", "Q", "R"]
+    assert not f.bouton_par_capteur.isEnabled()
+    assert chemin.read_text() == texte
+
+
+def test_basculer_entre_courbes_et_histogramme(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.onglets.setCurrentIndex(0)
+    f.creer_config("C", [Graphe("G", x="Q", y=["P"]), Graphe("H", y=["Q", "R"])])
+    f._charger_config()
+    f.mettre_en_rouge("fichier", "a.csv")
+    avant = f.configurations.chemin.read_text(encoding="utf-8")
+    f.debut.definir(Limite("H0"))
+    f._tracer()
+    f.bouton_basculer.click()
+    assert f.mode.currentIndex() == HISTOGRAMME and titres(f) == [["P"]]
+    assert f.debut.valeur() == Limite("H0") and f.liste_fichiers.coches() == ["a.csv", "b.csv"]
+    assert barres(f).lignes[0].couleur == ROUGE
+    # Retour : le graphe de départ, avec son axe X, et la période en cours.
+    f.fin.definir(Limite("H1"))
+    f._tracer()
+    f.bouton_basculer.click()
+    assert f.mode.currentIndex() == COURBES and f.onglets.currentIndex() == 0
+    assert [e.text() for e in f.liste_graphes.selectedItems()] == ["G"]
+    assert next(iter(f.graphes._cadres))[1] == "Q"
+    assert (f.debut.valeur(), f.fin.valeur()) == (Limite("H0"), Limite("H1"))
+    # L'histogramme garde ses réglages, et suit le graphe affiché.
+    f.reglages_histogramme.valeur.setCurrentIndex(3)
+    choisir_graphes(f, "G", "H")
+    f.bouton_basculer.click()
+    assert titres(f) == [["P", "Q", "R"]] and barres(f).valeur == "maxi"
+    # Capteurs changés : tracés selon le temps, sans toucher à la configuration.
+    cocher(f.liste_capteurs, "Q")
+    f.bouton_basculer.click()
+    assert f.onglets.currentIndex() == 1 and list(courbes(f)) == ["Q"]
+    assert f.graphe_compose().x == TEMPS
+    assert f.configurations.chemin.read_text(encoding="utf-8") == avant
+    # Par les onglets, chacun retrouve ce qu'il montrait.
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    f.onglets.setCurrentIndex(0)
+    f.mode.setCurrentIndex(COURBES)
+    assert list(courbes(f)) == ["Q"]
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert f.onglets.currentIndex() == 0 and titres(f) == [["P"]]
+    # Rien d'affiché : rien à transposer.
+    histogramme(f)
+    assert not f.bouton_basculer.isEnabled()

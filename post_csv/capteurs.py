@@ -1,4 +1,4 @@
-"""Fenêtres « Capteurs calculés » et « Lissage »."""
+"""Fenêtres « Grandeurs calculées » et « Lissage »."""
 
 from collections.abc import Callable, Iterable
 
@@ -25,7 +25,7 @@ from .widgets import ListeACocher, colonne, etirer, ligne, titre
 
 
 class EditionCalcules(QDialog):
-    """Crée, modifie et supprime les capteurs calculés. `changer` est appelée après chaque écriture."""
+    """Crée, modifie et supprime les grandeurs calculées. `changer` est appelée après chaque écriture."""
 
     def __init__(
         self,
@@ -38,7 +38,7 @@ class EditionCalcules(QDialog):
         super().__init__(parent)
         self._calcules, self._dossier, self._changer = calcules, dossier, changer
         self._graphes_utilisant = graphes_utilisant
-        self.setWindowTitle("Capteurs calculés")
+        self.setWindowTitle("Grandeurs calculées")
         self.resize(860, 560)
 
         self.liste = QListWidget()
@@ -48,7 +48,7 @@ class EditionCalcules(QDialog):
         self.bouton_supprimer = habiller(QPushButton("Supprimer"), "supprimer")
         self.bouton_supprimer.clicked.connect(self._demander_suppression)
         gauche = colonne(
-            QWidget(), titre("Capteurs calculés"), self.liste, ligne(self.nouveau, self.bouton_supprimer)
+            QWidget(), titre("Grandeurs calculées"), self.liste, ligne(self.nouveau, self.bouton_supprimer)
         )
 
         self.nom = QLineEdit(placeholderText="Par exemple : Écart de pression (bar)")
@@ -143,7 +143,7 @@ class EditionCalcules(QDialog):
         if inconnus := [c for c in formule.capteurs if c not in connus]:
             raise ValueError("capteur inconnu : " + ", ".join(inconnus))
         if not nom:
-            raise ValueError("il reste à donner un nom à ce capteur")
+            raise ValueError("il reste à donner un nom à cette grandeur")
         if nom.count("[") != nom.count("]"):
             raise ValueError("le nom a un crochet ouvert ou fermé en trop")
         if nom == TEMPS or (nom in self._dossier.capteurs and nom not in self._dossier.calcules):
@@ -156,7 +156,7 @@ class EditionCalcules(QDialog):
         nom = self.nom.text().strip()
         existe = nom in self._calcules.formules
         self.bouton_supprimer.setEnabled(bool(self._choisi()))
-        self.bouton_enregistrer.setText("Enregistrer la modification" if existe else "Créer ce capteur")
+        self.bouton_enregistrer.setText("Enregistrer la modification" if existe else "Créer cette grandeur")
         vide = not self.formule.text().strip()
         try:
             _, formule = self._lire()
@@ -199,11 +199,11 @@ class EditionCalcules(QDialog):
 
     def _demander_suppression(self) -> None:
         nom = self._choisi()
-        utilisations = [f"capteur « {n} »" for n in sorted(self._calcules.utilisateurs(nom))]
-        utilisations += [f"graphe « {g} »" for g in self._graphes_utilisant(nom)]
-        question = f"Supprimer le capteur calculé « {nom} » ?"
+        utilisations = [f"grandeur « {n} »" for n in sorted(self._calcules.utilisateurs(nom))]
+        utilisations += [f"graphe ou histogramme « {g} »" for g in self._graphes_utilisant(nom)]
+        question = f"Supprimer la grandeur calculée « {nom} » ?"
         if utilisations:
-            question += "\n\nIl ne sera plus disponible pour :\n" + "\n".join(utilisations[:10])
+            question += "\n\nElle ne sera plus disponible pour :\n" + "\n".join(utilisations[:10])
             if len(utilisations) > 10:
                 question += f"\net {len(utilisations) - 10} de plus"
         if QMessageBox.question(self, "Confirmation", question) == QMessageBox.StandardButton.Yes:

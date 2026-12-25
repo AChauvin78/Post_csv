@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 donnees_exemple/post_csv_groupes.json
 donnees_exemple_40_essais/
+donnees_exemple/post_csv_histogrammes.json
+donnees_exemple/post_csv_capteurs_calcules.json

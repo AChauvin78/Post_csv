@@ -1,7 +1,7 @@
 """Configurations (graphes et limites de temps) et groupes de fichiers enregistrés.
 
 Les deux sont indépendants : tout groupe peut être tracé avec toute configuration.
-Les formules des capteurs calculés ont aussi leur fichier.
+Les configurations d'histogrammes et les formules des grandeurs calculées ont leur propre fichier.
 
 Tout est stocké en JSON dans le dossier de travail, et suit donc les données
 si le dossier est copié ou partagé.
@@ -12,17 +12,19 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .calculs import Formule
+from .calculs import VALEURS, Formule
 from .donnees import TEMPS
 from .reperes import Limite
 
 NOM_FICHIER = "post_csv_configurations.json"
+NOM_FICHIER_HISTOGRAMMES = "post_csv_histogrammes.json"
 NOM_FICHIER_GROUPES = "post_csv_groupes.json"
 NOM_FICHIER_CALCULES = "post_csv_capteurs_calcules.json"
 
 PAR_CAPTEUR = "par_capteur"
 PAR_FICHIER = "par_fichier"
 SUPERPOSE = "superpose"
+PAR_ESSAI, PAR_GROUPE = "fichier", "groupe"  # une barre par…
 
 
 @dataclass
@@ -34,10 +36,52 @@ class Graphe:
     points: bool = False
     droite: list[str] = field(default_factory=list)  # capteurs de y lus sur l'axe de droite
 
+    @property
+    def nom_par_defaut(self) -> str:
+        nom = ", ".join(self.y)
+        return nom if self.x == TEMPS or not nom else f"{nom} / {self.x}"
+
+    @property
+    def description(self) -> str:
+        droite = f"\naxe de droite : {', '.join(self.droite)}" if self.droite else ""
+        return f"{', '.join(self.y)}\nen fonction de {self.x}{droite}"
+
+
+@dataclass
+class Histogramme:
+    """Barres d'une valeur clé, pour un ou plusieurs capteurs. S'enregistre comme un graphe."""
+
+    nom: str = ""
+    y: list[str] = field(default_factory=list)  # capteurs comparés
+    valeur: str = "moyenne"
+    barre: str = PAR_ESSAI
+    ecart: bool = True  # trait de ± 1 écart-type sur les moyennes
+    zero: bool = True  # échelle depuis zéro
+
+    x = TEMPS  # comme un graphe temporel : il suffit d'un capteur de y pour avoir des données
+
+    def __post_init__(self):
+        if self.valeur not in VALEURS or self.barre not in (PAR_ESSAI, PAR_GROUPE):
+            raise ValueError(f"histogramme « {self.nom} » non reconnu")
+
+    @property
+    def libelle(self) -> str:
+        """Ce que montrent les barres : « Moyenne par essai »."""
+        par = "groupe" if self.barre == PAR_GROUPE else "essai"
+        return f"{VALEURS[self.valeur].split(' (')[0]} par {par}"
+
+    @property
+    def nom_par_defaut(self) -> str:
+        return f"{', '.join(self.y)} - {self.libelle}" if self.y else ""
+
+    @property
+    def description(self) -> str:
+        return f"{', '.join(self.y)}\n{self.libelle}"
+
 
 @dataclass
 class Configuration:
-    graphes: list[Graphe] = field(default_factory=list)
+    graphes: list[Graphe] | list[Histogramme] = field(default_factory=list)
     debut: Limite = field(default_factory=Limite)
     fin: Limite = field(default_factory=Limite)
     origine: str | None = None  # repère pris comme temps 0, « » : aucun, None : non précisé
@@ -50,12 +94,12 @@ def _ecrire_json(chemin: Path, contenu: dict) -> None:
     os.replace(temporaire, chemin)
 
 
-def _depuis_json(nom: str, contenu: dict) -> Configuration:
+def _depuis_json(nom: str, contenu: dict, genre: type) -> Configuration:
     if "graphes" not in contenu:
         # Première version de l'outil : une configuration était un seul graphe.
         return Configuration([Graphe(nom, **{c: v for c, v in contenu.items() if c != "fichiers"})])
     return Configuration(
-        graphes=[Graphe(**g) for g in contenu["graphes"]],
+        graphes=[genre(**g) for g in contenu["graphes"]],
         debut=Limite(**contenu["debut"]),
         fin=Limite(**contenu["fin"]),
         origine=contenu.get("origine"),
@@ -63,15 +107,17 @@ def _depuis_json(nom: str, contenu: dict) -> Configuration:
 
 
 class Configurations:
-    def __init__(self, dossier: Path):
-        self.chemin = Path(dossier) / NOM_FICHIER
+    """Configurations nommées d'un dossier : des graphes, ou des histogrammes."""
+
+    def __init__(self, dossier: Path, genre: type = Graphe):
+        self.chemin = Path(dossier) / (NOM_FICHIER if genre is Graphe else NOM_FICHIER_HISTOGRAMMES)
         self._toutes: dict[str, Configuration] = {}
         # Anciennes versions : {configuration: (fichiers, groupe suivi)}. Voir separer_fichiers.
         self._anciens: dict[str, tuple[list[str], str]] = {}
         if self.chemin.exists():
             try:
                 contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
-                self._toutes = {nom: _depuis_json(nom, c) for nom, c in contenu.items()}
+                self._toutes = {nom: _depuis_json(nom, c, genre) for nom, c in contenu.items()}
                 self._anciens = {
                     nom: ([str(f) for f in c["fichiers"]], c.get("groupe", ""))
                     for nom, c in contenu.items()
@@ -100,7 +146,7 @@ class Configurations:
         contenu = {nom: asdict(c) for nom, c in toutes.items()}
         for config in contenu.values():
             for graphe in config["graphes"]:
-                if not graphe["droite"]:
+                if not graphe.get("droite", True):
                     del graphe["droite"]  # reste lisible par une version sans second axe
         for nom, (fichiers, groupe) in self._anciens.items():
             if nom in contenu:
@@ -168,7 +214,7 @@ class Groupes:
 
 
 class CapteursCalcules:
-    """Formules des capteurs calculés : {nom du capteur: formule}."""
+    """Formules des grandeurs calculées : {nom: formule}. Elles s'utilisent comme des capteurs."""
 
     def __init__(self, dossier: Path):
         self.chemin = Path(dossier) / NOM_FICHIER_CALCULES
@@ -187,7 +233,7 @@ class CapteursCalcules:
         self._ecrire({n: f for n, f in self.formules.items() if n != nom})
 
     def utilisateurs(self, nom: str) -> set[str]:
-        """Capteurs calculés qui dépendent de celui-ci, directement ou non."""
+        """Grandeurs calculées qui dépendent de celui-ci, directement ou non."""
         trouves: set[str] = set()
         a_voir = [nom]
         while a_voir:

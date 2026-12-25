@@ -79,7 +79,13 @@ L'enregistrer est facultatif : « Ajouter » le met dans une configuration exist
 
 ### Comparer les valeurs clés : onglet « Histogramme »
 
-Cocher les capteurs à gauche, et choisir la valeur : moyenne, écart-type, minimum, maximum ou étendue (maximum - minimum). Chaque capteur a sa propre échelle, donc une pression et une température se comparent côte à côte. Les couleurs sont celles des courbes. Passer la souris sur une barre donne toutes ses valeurs.
+**Configurations d'histogrammes** : elles s'utilisent comme celles des graphes, avec les mêmes boutons, et sont enregistrées à part. Choisir une configuration et un groupe de fichiers, puis faire défiler avec « Précédent » et « Suivant ». Chaque histogramme retient ses capteurs, sa valeur, une barre par essai ou par groupe, et ses options. « Tous les capteurs, moyenne par essai » est toujours proposée. « Créer un histogramme par capteur… » en ajoute une série d'un coup, et « Exporter > Tous les histogrammes de la configuration… » en fait des images.
+
+**Passer des courbes à l'histogramme** : « Voir en histogramme », en haut de la fenêtre, montre les capteurs affichés en Y avec les mêmes fichiers et la même période. « Voir en courbes » fait l'inverse, selon le temps. Recliquer ramène au graphe de départ, avec son axe X, tant qu'on n'a pas changé de capteurs. Les configurations enregistrées ne changent pas.
+
+Les onglets « Courbes » et « Histogramme », eux, gardent chacun leur configuration et retrouvent ce qu'ils affichaient. La période suit d'un onglet à l'autre, sauf vers une configuration enregistrée, qui retrouve la sienne.
+
+Dans « Composer un histogramme », cocher les capteurs et choisir la valeur : moyenne, écart-type, minimum, maximum ou étendue (maximum - minimum). Chaque capteur a sa propre échelle, donc une pression et une température se comparent côte à côte. Les couleurs sont celles des courbes. Passer la souris sur une barre donne toutes ses valeurs.
 
 - **Une barre par essai** : chaque fichier coché, rangé par groupe si on en compare.
 - **Une barre par groupe** : pour comparer des machines ou des campagnes. Ce sont les groupes choisis dans « Comparer… », sinon tous ceux qui contiennent des fichiers cochés, et seuls les fichiers cochés comptent. Des points montrent la valeur de chaque essai. La moyenne d'un groupe est la moyenne des moyennes de ses essais : un essai long ne pèse pas plus qu'un court. Son écart-type est la moyenne de ceux des essais. Le minimum et le maximum sont ceux de tout le groupe.
@@ -94,14 +100,14 @@ Le calcul porte toujours sur les mesures brutes entre les limites de temps, mêm
 
 « Lissage… », sous la légende des courbes : choisir une durée et les capteurs. Chaque mesure est remplacée par la moyenne des mesures voisines sur cette durée (moyenne glissante centrée, qui ne décale pas la courbe dans le temps, mais arrondit les pics plus courts que la durée). Les CSV ne changent pas. Le nom du capteur indique « lissé 0.5 s » sur le graphe et dans les images. Le réglage est retenu pour ce dossier sur ce PC.
 
-### Capteurs calculés
+### Grandeurs calculées
 
-« Capteurs calculés… », sous les listes de capteurs, crée un capteur à partir des autres. Double-cliquer sur un capteur l'insère entre crochets dans la formule :
+« Grandeurs calculées… », sous les listes de capteurs, crée une grandeur à partir des capteurs. Double-cliquer sur un capteur l'insère entre crochets dans la formule :
 
 - écart de pression : `[Pression sortie (bar)] - [Pression entrée (bar)]`
 - conversion : `[Température (°C)] + 273,15`
 
-Opérations : `+ - * / ^` et parenthèses. Fonctions : `racine`, `abs`, `exp`, `ln`, `log10`, `sin`, `cos`, `tan` (en radians), `min` et `max` (deux valeurs séparées par « ; »), et la constante `pi`. Le calcul se fait instant par instant, sur les mesures brutes. Un capteur calculé s'utilise ensuite comme les autres, y compris dans une autre formule. Il n'existe que dans les fichiers qui ont tous les capteurs nécessaires. Enregistrer sous un autre nom en crée un deuxième. Les formules sont dans `post_csv_capteurs_calcules.json`, dans le dossier des CSV.
+Opérations : `+ - * / ^` et parenthèses. Fonctions : `racine`, `abs`, `exp`, `ln`, `log10`, `sin`, `cos`, `tan` (en radians), `min` et `max` (deux valeurs séparées par « ; »), et la constante `pi`. Le calcul se fait instant par instant, sur les mesures brutes. Une grandeur calculée s'utilise ensuite comme un capteur, y compris dans une autre formule. Elle n'existe que dans les fichiers qui ont tous les capteurs nécessaires. Enregistrer sous un autre nom en crée une deuxième. Les formules sont dans `post_csv_capteurs_calcules.json`, dans le dossier des CSV.
 
 ### Copier et exporter
 
@@ -126,7 +132,7 @@ Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec u
 - **Légende** : à droite des graphes, et commune à tous ceux affichés. Passer la souris sur une ligne met la courbe en avant, cliquer la masque ou la remontre. Elle est aussi à côté du graphe dans les images copiées et exportées, sans les courbes masquées.
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.
 
-Les configurations sont enregistrées dans `post_csv_configurations.json` et les groupes de fichiers dans `post_csv_groupes.json`, dans le dossier des CSV.
+Les configurations de graphes sont enregistrées dans `post_csv_configurations.json`, celles d'histogrammes dans `post_csv_histogrammes.json` et les groupes de fichiers dans `post_csv_groupes.json`, dans le dossier des CSV.
 
 ## Données d'exemple
 
@@ -145,7 +151,7 @@ Pour tester avec beaucoup de données (40 essais, 50 capteurs, environ 70 Mo) : 
 | `post_csv/calculs.py` | Valeurs clés, lissage et formules |
 | `post_csv/graphes.py` | Tracé des courbes |
 | `post_csv/histogramme.py` | Barres, tableau et export Excel |
-| `post_csv/capteurs.py` | Fenêtres « Capteurs calculés » et « Lissage » |
+| `post_csv/capteurs.py` | Fenêtres « Grandeurs calculées » et « Lissage » |
 | `post_csv/widgets.py` | Éléments d'interface communs |
 | `post_csv/fenetre.py` | Fenêtre et boutons |
 | `post_csv/edition.py` | Réglage à la main de certaines courbes |

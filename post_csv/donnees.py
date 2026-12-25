@@ -59,7 +59,7 @@ class DossierCsv:
         self.erreurs_reperes: dict[str, str] = {}
         self._signatures: dict[str, tuple] = {}
         self._cache: dict[str, tuple[tuple, dict[str, np.ndarray]]] = {}
-        self._completes: dict[str, dict[str, np.ndarray]] = {}  # avec les capteurs calculés
+        self._completes: dict[str, dict[str, np.ndarray]] = {}  # avec les grandeurs calculées
         self.actualiser()
 
     def _lister(self) -> dict[str, tuple]:
@@ -98,7 +98,7 @@ class DossierCsv:
         self._lire_reperes([nom for nom in nouvelles if est_un_repere(nom)])
 
     def definir_calcules(self, formules: dict[str, Formule]) -> None:
-        """Ajoute ces capteurs aux fichiers qui ont tout ce qu'il faut pour les calculer."""
+        """Ajoute ces grandeurs aux fichiers qui ont tout ce qu'il faut pour les calculer."""
         self.calcules, self._completes = dict(formules), {}
         self.capteurs_par_fichier = {
             f: [*titres, *(c for c in self._ordre(titres) if c not in titres)]
@@ -132,13 +132,13 @@ class DossierCsv:
 
     @property
     def capteurs(self) -> list[str]:
-        """Tous les capteurs du dossier, dans l'ordre des colonnes, les calculés à la fin."""
+        """Tous les capteurs du dossier, dans l'ordre des colonnes, les grandeurs calculées à la fin."""
         mesures = dict.fromkeys(c for titres in self._titres.values() for c in titres)
         tous = {c for cs in self.capteurs_par_fichier.values() for c in cs}
         return [*mesures, *(c for c in self.calcules if c in tous and c not in mesures)]
 
     def charger(self, nom: str) -> dict[str, np.ndarray]:
-        """Données d'un fichier, capteurs calculés compris."""
+        """Données d'un fichier, grandeurs calculées comprises."""
         mesures = self._charger_mesures(nom)
         if not self.calcules or not mesures:
             return mesures
