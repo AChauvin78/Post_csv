@@ -10,10 +10,11 @@ from PySide6.QtGui import QClipboard, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from post_csv.capteurs import EditionCalcules, ReglageLissage
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe
 from post_csv.donnees import TEMPS
 from post_csv.edition import EditionCourbes
-from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
+from post_csv.fenetre import CONFIG_AUTO, COURBES, HISTOGRAMME, FenetrePrincipale
 from post_csv.graphes import NuagePoints
 from post_csv.legende import MARGE, hauteur_ligne, largeur_colonne
 from post_csv.reperes import Limite
@@ -1075,3 +1076,216 @@ def test_axe_x_commun_couvre_tous_les_cadres(fenetre):
     cocher(f.liste_fichiers, "a.csv")  # l'étendue suivie par un autre cadre n'est pas un zoom
     QApplication.processEvents()
     assert cadre(f).vb.viewRange()[0][1] < 3
+
+
+# ------------------------------------------------ histogramme, lissage, capteurs calculés
+
+
+def histogramme(f, *capteurs):
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    cocher(f.liste_capteurs, *capteurs)
+
+
+def moyennes(f, capteur):
+    return {e.nom: e.cles[capteur].moyenne for e in f.barres.lignes if capteur in e.cles}
+
+
+def test_histogramme_par_essai(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert "capteurs" in f.message_vide.text() and not f.message_vide.isHidden()
+    cocher(f.liste_capteurs, "P", "Q")
+    assert moyennes(f, "P") == {"a": 2, "b": 5}
+    assert moyennes(f, "Q") == {"a": 20}
+    assert f.barres.lignes[1].absents == {"Q": "capteur absent"}
+    assert not f.defilement_barres.isHidden() and f.defilement.isHidden()
+    # Limites communes avec les courbes ; b n'a pas de H1.
+    f.debut.definir(Limite("H1"))
+    f._tracer()
+    assert moyennes(f, "P") == {"a": 3}
+    assert "b.csv" in f.statusBar().currentMessage()
+    f.debut.definir(Limite("H0"))
+    f._definir_origine("H1")  # recaler ne change pas la période : b reste
+    f._tracer()
+    assert moyennes(f, "P") == {"a": 2.5, "b": 6}
+    # Mêmes couleurs que les courbes, et zoom gardé au retour.
+    f._definir_origine("")
+    f.mode.setCurrentIndex(COURBES)
+    cocher(f.liste_y, "P")
+    cadre(f).setXRange(0.5, 1.5, padding=0)
+    couleurs = {e.nom: e.couleur for e in f.graphes.legende.entrees}
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert {e.nom: e.couleur for e in f.barres.lignes} == couleurs
+    f.mode.setCurrentIndex(COURBES)
+    assert cadre(f).vb.viewRange()[0] == pytest.approx([0.5, 1.5])
+
+
+def test_histogramme_par_groupe(fenetre):
+    f = fenetre
+    for nom, fichiers in {"A": ["a.csv"], "Tous": ["a.csv", "b.csv"]}.items():
+        cocher(f.liste_fichiers, *fichiers)
+        f.enregistrer_groupe(nom)
+    histogramme(f, "P")
+    f.choix_barre.setCurrentIndex(f.choix_barre.findData("groupe"))
+    assert moyennes(f, "P") == {"A (1)": 2, "Tous (2)": 3.5}
+    f.choix_valeur.setCurrentIndex(f.choix_valeur.findData("mini"))
+    assert f.barres.lignes[1].cles["P"].mini == 1
+    f.mettre_en_rouge("groupe", "A")
+    assert [e.couleur == ROUGE for e in f.barres.lignes] == [True, False]
+    f.comparer(["A"], ["b.csv"])
+    assert moyennes(f, "P") == {"b": 5, "A (1)": 2}
+    f.choix_barre.setCurrentIndex(0)
+    assert [(e.nom, e.titre) for e in f.barres.lignes] == [("b", False), ("A", True), ("a", False)]
+    f.comparer(["A", "Tous"])
+    f.choix_barre.setCurrentIndex(1)  # un fichier compte dans tous ses groupes
+    assert moyennes(f, "P") == {"A (1)": 2, "Tous (2)": 3.5}
+    f.liste_fichiers._cocher_visibles(False)
+    assert not f.message_vide.isHidden()
+
+
+@pytest.mark.parametrize("valeur", ["moyenne", "ecart", "mini", "maxi", "etendue"])
+def test_histogramme_dessin(fenetre, valeur):
+    """Valeurs négatives, nulles ou uniques, échelle resserrée : toujours dessinable."""
+    f = fenetre
+    (f.dossier.dossier / "c.csv").write_text("t,P,Q,Z\n0,-5,0,1\n1,-7,0,\n")
+    (f.dossier.dossier / "d.csv").write_text("t,Z,V\n0,1,\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, *f.dossier.fichiers)
+    histogramme(f, *f.dossier.capteurs)
+    f.choix_valeur.setCurrentIndex(f.choix_valeur.findData(valeur))
+    for zero in (True, False):
+        f.depuis_zero.setChecked(zero)
+        for barre in (0, 1):
+            f.choix_barre.setCurrentIndex(barre)
+            QApplication.processEvents()
+            assert not f.barres.image().isNull()
+            assert not f.barres.image(300, 200).isNull()
+
+
+def test_histogramme_survol_tableau_et_excel(fenetre, tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    histogramme(f, "P", "Q")
+    QApplication.processEvents()
+    x, y = f.barres.width() - 60, 10 + 26 + 5
+    essai, capteur = f.barres.reperer(x, y)
+    assert (essai.nom, capteur) == ("a", "Q")
+    assert "Moyenne : 20" in f.barres.bulle(essai, capteur)
+    assert f.barres.reperer(5, 5) == (None, "")
+    f.bouton_copier.click()
+    assert not QApplication.clipboard().image().isNull()
+
+    f.bouton_tableau.setChecked(True)
+    assert f.tableau.rowCount() == 4 and not f.tableau.isHidden()
+    f.tableau.sortItems(3, Qt.SortOrder.DescendingOrder)
+    assert f.tableau.item(0, 0).text() == "a" and f.tableau.item(0, 1).text() == "Q"
+    f.bouton_copier.click()
+    lignes = QApplication.clipboard().text().split("\n")
+    assert lignes[0].startswith("Essai\tCapteur\tMesures\tMoyenne") and len(lignes) == 5
+
+    f.exporter_excel(str(tmp_path / "v.xlsx"))
+    classeur = openpyxl.load_workbook(tmp_path / "v.xlsx")
+    assert classeur.sheetnames == [
+        "Toutes les valeurs", "Moyenne", "Écart-type", "Minimum", "Maximum", "Étendue", "Informations",
+    ]  # fmt: skip
+    assert list(classeur["Moyenne"].values) == [("Essai", "P", "Q"), ("a", 2, 20), ("b", 5, None)]
+
+
+def test_histogramme_retenu(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    histogramme(f, "Q")
+    f.depuis_zero.setChecked(False)
+    f.choix_valeur.setCurrentIndex(3)
+    g = FenetrePrincipale(f.dossier.dossier, f.reglages)
+    assert g.mode.currentIndex() == COURBES
+    assert g.liste_capteurs.coches() == ["Q"]
+    assert g.choix_valeur.currentData() == "maxi" and not g.depuis_zero.isChecked()
+    g.close()
+
+
+def test_lissage_affiche_et_signale(fenetre):
+    f = fenetre
+    (f.dossier.dossier / "a.csv").write_text("t,P,Q\n0,0,1\n1,3,1\n2,0,1\n3,3,1\n4,0,1\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, "a.csv")
+    cocher(f.liste_y, "P", "Q")
+    dialogue = ReglageLissage(f, {}, ["P", "Q"], ["P"], 1.0, lambda l: (setattr(f, "_lissages", l), f._tracer()))
+    assert dialogue.liste.coches() == ["P"]
+    dialogue.duree.setValue(2)
+    assert f._lissages == {"P": 2}
+    # Lissé avant de couper à la limite : la première valeur affichée tient compte de t = 0.
+    f.debut.definir(Limite("fixe", 1))
+    f._tracer()
+    assert courbes(f)["P"][0][1] == pytest.approx([1, 2, 1, 1.5])
+    assert courbes(f)["Q"][0][1] == [1, 1, 1, 1]
+    titres = [c.getAxis("left").labelText for c in f.graphes._cadres.values()]
+    assert titres == ["P (lissé 2 s)", "Q"]
+    assert "1 capteur" in f.bouton_lissage.text()
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
+    assert "P (lissé 2 s)" in " ".join(legende(f))
+    histogramme(f, "P")  # valeurs clés sur les mesures brutes
+    assert f.barres.lignes[0].cles["P"].maxi == 3
+    f.mode.setCurrentIndex(COURBES)
+    dialogue.duree.setValue(0)
+    assert f._lissages == {} and "lissé" not in " ".join(legende(f))
+
+
+def test_capteur_calcule_partout(fenetre, monkeypatch):
+    f = fenetre
+    erreurs = []
+
+    def changer():
+        f.dossier.definir_calcules(f.calcules.formules)
+        f._rafraichir()
+
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    d = EditionCalcules(f, f.calcules, f.dossier, changer, lambda _: [])
+    for nom, formule in [("", "[P]"), ("P", "[Q]"), ("X", "[Inconnu]"), ("X", "[X] + 1"), ("X", "[P")]:
+        d.nom.setText(nom)
+        d.formule.setText(formule)
+        erreurs.append(d.etat.text())
+        assert not d.bouton_enregistrer.isEnabled()
+    assert "existe déjà" in erreurs[1] and "inconnu" in erreurs[2]
+    d.nom.setText("Somme")
+    d.formule.setText("")
+    for morceau in ("P", "Q"):
+        d.inserer(morceau)
+        if morceau == "P":
+            d.formule.insert(" + ")
+    assert "1 fichiers sur 2" in d.etat.text() and "de 11 à 33" in d.etat.text()
+    d.bouton_enregistrer.click()
+    assert f.dossier.capteurs == ["P", "Q", "R", "Somme"]
+    cocher(f.liste_y, "Somme")
+    assert courbes(f) == {"Somme": [([0, 1, 2], [11, 22, 33])]}
+    assert "b.csv / Somme" in f.statusBar().currentMessage()
+    # Une boucle entre deux capteurs calculés est refusée.
+    d._vider()
+    d.nom.setText("Double")
+    d.formule.setText("2 * [Somme]")
+    d.bouton_enregistrer.click()
+    d.nom.setText("Somme")
+    d.formule.setText("[Double] - [P]")
+    assert "en rond" in d.etat.text() and not d.bouton_enregistrer.isEnabled()
+    histogramme(f, "Double")
+    assert moyennes(f, "Double") == {"a": 44}
+    # Retrouvé à l'ouverture, puis supprimé sans rien casser.
+    g = FenetrePrincipale(f.dossier.dossier, f.reglages)
+    assert "Double" in g.dossier.capteurs
+    g.close()
+    d.supprimer("Somme")
+    assert f.dossier.capteurs == ["P", "Q", "R"] and f.barres.vide
+    d.close()
+
+
+def test_formules_illisibles(fenetre, monkeypatch):
+    chemin = fenetre.dossier.dossier / "post_csv_capteurs_calcules.json"
+    chemin.write_text('{"X": "[P"}')
+    messages = []
+    monkeypatch.setattr("post_csv.fenetre.QMessageBox.warning", lambda *a: messages.append(a[-1]))
+    fenetre.ouvrir_dossier(fenetre.dossier.dossier)
+    assert "illisible" in messages[0]
+    fenetre._ouvrir_calcules()  # sans effet : ne pas écraser le fichier
+    assert chemin.read_text() == '{"X": "[P"}'

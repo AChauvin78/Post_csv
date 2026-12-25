@@ -1,8 +1,9 @@
 """Configurations (graphes et limites de temps) et groupes de fichiers enregistrés.
 
 Les deux sont indépendants : tout groupe peut être tracé avec toute configuration.
+Les formules des capteurs calculés ont aussi leur fichier.
 
-Ils sont stockés en JSON dans le dossier de travail, et suivent donc les données
+Tout est stocké en JSON dans le dossier de travail, et suit donc les données
 si le dossier est copié ou partagé.
 """
 
@@ -11,11 +12,13 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .calculs import Formule
 from .donnees import TEMPS
 from .reperes import Limite
 
 NOM_FICHIER = "post_csv_configurations.json"
 NOM_FICHIER_GROUPES = "post_csv_groupes.json"
+NOM_FICHIER_CALCULES = "post_csv_capteurs_calcules.json"
 
 PAR_CAPTEUR = "par_capteur"
 PAR_FICHIER = "par_fichier"
@@ -162,3 +165,39 @@ class Groupes:
     def _ecrire(self, tous: dict[str, list[str]]) -> None:
         _ecrire_json(self.chemin, tous)
         self._tous = tous
+
+
+class CapteursCalcules:
+    """Formules des capteurs calculés : {nom du capteur: formule}."""
+
+    def __init__(self, dossier: Path):
+        self.chemin = Path(dossier) / NOM_FICHIER_CALCULES
+        self.formules: dict[str, Formule] = {}
+        if self.chemin.exists():
+            try:
+                contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
+                self.formules = {nom: Formule(texte) for nom, texte in contenu.items()}
+            except (AttributeError, TypeError, ValueError) as e:
+                raise ValueError(f"{self.chemin.name} est illisible : {e}") from e
+
+    def enregistrer(self, nom: str, formule: Formule) -> None:
+        self._ecrire({**self.formules, nom: formule})
+
+    def supprimer(self, nom: str) -> None:
+        self._ecrire({n: f for n, f in self.formules.items() if n != nom})
+
+    def utilisateurs(self, nom: str) -> set[str]:
+        """Capteurs calculés qui dépendent de celui-ci, directement ou non."""
+        trouves: set[str] = set()
+        a_voir = [nom]
+        while a_voir:
+            cible = a_voir.pop()
+            for n, f in self.formules.items():
+                if cible in f.capteurs and n not in trouves:
+                    trouves.add(n)
+                    a_voir.append(n)
+        return trouves
+
+    def _ecrire(self, formules: dict[str, Formule]) -> None:
+        _ecrire_json(self.chemin, {n: f.texte for n, f in formules.items()})
+        self.formules = formules

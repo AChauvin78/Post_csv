@@ -48,7 +48,7 @@ def main() -> int:
     reglages = QSettings("Post_csv", "Post_csv")
     exemples = Path(__file__).resolve().parent.parent / "donnees_exemple"
     candidats = [*app.arguments()[1:2], reglages.value("dossier", ""), exemples]
-    dossier = next((Path(c) for c in candidats if c and Path(c).is_dir()), None)
+    dossier = next((Path(c).resolve() for c in candidats if c and Path(c).is_dir()), None)
 
     fenetre = FenetrePrincipale(dossier, reglages)
     fenetre.show()

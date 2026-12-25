@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .calculs import Formule
 from .donnees_format import detecter_format
 from .reperes import est_un_repere, lire_repere
 
@@ -50,12 +51,15 @@ class DossierCsv:
 
     def __init__(self, dossier: Path):
         self.dossier = Path(dossier)
-        self.capteurs_par_fichier: dict[str, list[str]] = {}
+        self.capteurs_par_fichier: dict[str, list[str]] = {}  # mesurés, puis calculés
+        self._titres: dict[str, list[str]] = {}  # capteurs mesurés seulement
+        self.calcules: dict[str, Formule] = {}
         self.erreurs: dict[str, str] = {}
         self.reperes: dict[str, dict[str, float]] = {}  # {"H0": {fichier: temps}}
         self.erreurs_reperes: dict[str, str] = {}
         self._signatures: dict[str, tuple] = {}
         self._cache: dict[str, tuple[tuple, dict[str, np.ndarray]]] = {}
+        self._completes: dict[str, dict[str, np.ndarray]] = {}  # avec les capteurs calculés
         self.actualiser()
 
     def _lister(self) -> dict[str, tuple]:
@@ -80,17 +84,39 @@ class DossierCsv:
                 continue
             connu = self._signatures.get(nom) == signature and nom not in self.erreurs
             if connu:
-                capteurs[nom] = self.capteurs_par_fichier[nom]
+                capteurs[nom] = self._titres[nom]
                 continue
             try:
                 capteurs[nom] = list(_lire(self.dossier / nom, nb_lignes=0).columns[1:])
             except (OSError, ValueError) as e:
                 # Fichier verrouillé ou en cours d'écriture : on garde les anciens titres.
-                capteurs[nom] = self.capteurs_par_fichier.get(nom, [])
+                capteurs[nom] = self._titres.get(nom, [])
                 erreurs[nom] = str(e)
-        self._signatures, self.capteurs_par_fichier, self.erreurs = nouvelles, capteurs, erreurs
+        self._signatures, self._titres, self.erreurs = nouvelles, capteurs, erreurs
+        self.definir_calcules(self.calcules)
         self._cache = {n: v for n, v in self._cache.items() if n in nouvelles}
         self._lire_reperes([nom for nom in nouvelles if est_un_repere(nom)])
+
+    def definir_calcules(self, formules: dict[str, Formule]) -> None:
+        """Ajoute ces capteurs aux fichiers qui ont tout ce qu'il faut pour les calculer."""
+        self.calcules, self._completes = dict(formules), {}
+        self.capteurs_par_fichier = {
+            f: [*titres, *(c for c in self._ordre(titres) if c not in titres)]
+            for f, titres in self._titres.items()
+        }
+
+    def _ordre(self, titres: list[str]) -> list[str]:
+        """Capteurs calculables avec ces colonnes, chacun après ceux dont il a besoin.
+
+        Une vraie mesure du même nom est prioritaire. Une boucle entre formules est ignorée.
+        """
+        connus, ordre, restants = {TEMPS, *titres}, [], dict(self.calcules)
+        while prets := [n for n, f in restants.items() if connus.issuperset(f.capteurs)]:
+            for nom in prets:
+                del restants[nom]
+            ordre += prets
+            connus.update(prets)
+        return ordre
 
     def _lire_reperes(self, noms: list[str]) -> None:
         self.reperes, self.erreurs_reperes = {}, {}
@@ -106,10 +132,26 @@ class DossierCsv:
 
     @property
     def capteurs(self) -> list[str]:
-        """Tous les capteurs du dossier, sans doublon, dans l'ordre des colonnes."""
-        return list(dict.fromkeys(c for cs in self.capteurs_par_fichier.values() for c in cs))
+        """Tous les capteurs du dossier, dans l'ordre des colonnes, les calculés à la fin."""
+        mesures = dict.fromkeys(c for titres in self._titres.values() for c in titres)
+        tous = {c for cs in self.capteurs_par_fichier.values() for c in cs}
+        return [*mesures, *(c for c in self.calcules if c in tous and c not in mesures)]
 
     def charger(self, nom: str) -> dict[str, np.ndarray]:
+        """Données d'un fichier, capteurs calculés compris."""
+        mesures = self._charger_mesures(nom)
+        if not self.calcules or not mesures:
+            return mesures
+        completes = self._completes.get(nom)
+        if completes is None or completes[TEMPS] is not mesures[TEMPS]:  # fichier relu
+            completes = dict(mesures)
+            for capteur in self._ordre(list(mesures)):
+                if capteur not in completes:
+                    completes[capteur] = self.calcules[capteur].calculer(completes)
+            self._completes[nom] = completes
+        return completes
+
+    def _charger_mesures(self, nom: str) -> dict[str, np.ndarray]:
         """Données d'un fichier. Si la relecture échoue, garde la version précédente."""
         signature = self._signatures[nom]
         en_cache = self._cache.get(nom)

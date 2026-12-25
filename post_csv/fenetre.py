@@ -8,18 +8,17 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
-    QCompleter,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -35,15 +34,20 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
+    QTabBar,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from .calculs import VALEURS, lisser, rassembler, valeurs_cles
+from .capteurs import EditionCalcules, ReglageLissage
 from .configurations import (
     PAR_CAPTEUR,
     PAR_FICHIER,
     SUPERPOSE,
+    CapteursCalcules,
     Configuration,
     Configurations,
     Graphe,
@@ -51,15 +55,27 @@ from .configurations import (
 )
 from .donnees import TEMPS, DossierCsv
 from .edition import EditionCourbes
-from .graphes import ZoneGraphes, sans_extension
+from .graphes import AUTRES, ZoneGraphes, sans_extension
+from .histogramme import Ligne, Tableau, ZoneBarres, ecrire_excel, tableau
 from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
-from .style import ROUGE, habiller
+from .style import ROUGE, habiller, nuance
+from .widgets import (
+    ListeACocher,
+    ZoneDefilante,
+    carte,
+    colonne,
+    etirer,
+    ligne,
+    liste_cherchable,
+    titre,
+)
 
 PERIODE_AUTO_MS = 2000
 CONFIG_AUTO = "Tous les capteurs selon le temps"  # toujours proposée, jamais enregistrée
 NOUVELLE_CONFIG = "Nouvelle configuration…"
 TAILLE_EXPORT = (1280, 720)  # format 16/9 d'une diapositive
+COURBES, HISTOGRAMME = 0, 1  # onglets généraux
 GROUPE, FICHIER = "groupe", "fichier"
 AUCUN_ROUGE = ("", "")
 SANS_DONNEES = Qt.ItemDataRole.UserRole  # graphe sans capteur dans les fichiers cochés
@@ -70,153 +86,8 @@ def nom_de_fichier(texte: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texte)[:100].strip(" .") or "sans nom"
 
 
-def liste_cherchable(infobulle: str) -> QComboBox:
-    """Liste déroulante dans laquelle on peut taper pour chercher."""
-    liste = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
-    liste.setToolTip(infobulle)
-    liste.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-    liste.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-    liste.lineEdit().editingFinished.connect(lambda: valider_saisie(liste))
-    return liste
-
-
 def choix_axe_x() -> QComboBox:
     return liste_cherchable("Temps ou n'importe quel capteur. On peut taper pour chercher.")
-
-
-def valider_saisie(liste: QComboBox) -> None:
-    """Accepte un nom tapé au clavier, sinon revient au choix précédent."""
-    index = liste.findText(liste.currentText())
-    if index >= 0:
-        liste.setCurrentIndex(index)
-    else:
-        liste.setEditText(liste.itemText(liste.currentIndex()))
-
-
-def titre(texte: str) -> QLabel:
-    etiquette = QLabel(texte)
-    etiquette.setObjectName("titre")
-    return etiquette
-
-
-def ligne(*widgets: QWidget) -> QHBoxLayout:
-    disposition = QHBoxLayout()
-    for w in widgets:
-        disposition.addWidget(w)
-    return disposition
-
-
-def etirer(disposition: QHBoxLayout) -> QHBoxLayout:
-    """Le premier élément prend la place libre."""
-    disposition.setStretch(0, 1)
-    return disposition
-
-
-def colonne(conteneur: QWidget, *contenu) -> QWidget:
-    """Empile des widgets et des lignes dans le conteneur."""
-    disposition = QVBoxLayout(conteneur)
-    for c in contenu:
-        if isinstance(c, QWidget):
-            disposition.addWidget(c)
-        else:
-            disposition.addLayout(c)
-    return conteneur
-
-
-class ListeACocher(QWidget):
-    """Liste filtrable de cases à cocher, avec boutons Tout / Aucun."""
-
-    modifiee = Signal()
-
-    def __init__(self, indication: str):
-        super().__init__()
-        self.filtre = QLineEdit(placeholderText=indication, clearButtonEnabled=True)
-        self.filtre.textChanged.connect(self._filtrer)
-        tout = QPushButton("Tout", toolTip="Cocher tous les éléments affichés")
-        aucun = QPushButton("Aucun", toolTip="Décocher tous les éléments affichés")
-        tout.clicked.connect(lambda: self._cocher_visibles(True))
-        aucun.clicked.connect(lambda: self._cocher_visibles(False))
-        self.liste = QListWidget()
-        self.liste.itemChanged.connect(lambda _: self.modifiee.emit())
-        self.liste.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        self.liste.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        barre = QHBoxLayout()
-        barre.addWidget(self.filtre, 1)
-        barre.addWidget(tout)
-        barre.addWidget(aucun)
-        disposition = QVBoxLayout(self)
-        disposition.setContentsMargins(0, 0, 0, 0)
-        disposition.addLayout(barre)
-        disposition.addWidget(self.liste)
-
-    def _elements(self) -> list[QListWidgetItem]:
-        return [self.liste.item(i) for i in range(self.liste.count())]
-
-    def coches(self) -> list[str]:
-        return [e.text() for e in self._elements() if e.checkState() == Qt.CheckState.Checked]
-
-    def remplir(self, noms: Iterable[str], coches: Iterable[str]) -> None:
-        coches = set(coches)
-        self.liste.blockSignals(True)
-        self.liste.clear()
-        for nom in noms:
-            element = QListWidgetItem(nom)
-            element.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            element.setCheckState(
-                Qt.CheckState.Checked if nom in coches else Qt.CheckState.Unchecked
-            )
-            self.liste.addItem(element)
-        self.liste.blockSignals(False)
-        self._filtrer()
-
-    def annoter(self, remarques: dict[str, str], rouges: Iterable[str] = ()) -> None:
-        """Grise les éléments cités, remarque en infobulle, et écrit les autres choisis en rouge."""
-        self.liste.blockSignals(True)
-        for e in self._elements():
-            remarque = remarques.get(e.text(), "")
-            e.setToolTip(remarque or e.text())
-            couleur = QColor(ROUGE) if e.text() in rouges else None
-            e.setData(
-                Qt.ItemDataRole.ForegroundRole, Qt.GlobalColor.gray if remarque else couleur
-            )
-        self.liste.blockSignals(False)
-
-    def _filtrer(self) -> None:
-        texte = self.filtre.text().lower()
-        for e in self._elements():
-            e.setHidden(texte not in e.text().lower())
-
-    def _cocher_visibles(self, cocher: bool) -> None:
-        etat = Qt.CheckState.Checked if cocher else Qt.CheckState.Unchecked
-        self.liste.blockSignals(True)
-        for e in self._elements():
-            if not e.isHidden():
-                e.setCheckState(etat)
-        self.liste.blockSignals(False)
-        self.modifiee.emit()
-
-
-def carte(*contenu) -> QFrame:
-    """Cadre blanc aux coins arrondis."""
-    cadre = QFrame()
-    cadre.setObjectName("carte")
-    colonne(cadre, *contenu)
-    return cadre
-
-
-class ZoneDefilante(QScrollArea):
-    """Zone de défilement qui signale ses changements de taille."""
-
-    redimensionnee = Signal()
-
-    def __init__(self):
-        super().__init__(widgetResizable=True)
-        self.setFrameShape(QScrollArea.Shape.NoFrame)
-
-    def resizeEvent(self, evenement) -> None:
-        super().resizeEvent(evenement)
-        self.redimensionnee.emit()
 
 
 class ChoixLimite(QWidget):
@@ -387,6 +258,8 @@ class FenetrePrincipale(QMainWindow):
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._compares: list[str] = []  # groupes comparés, une famille de couleurs chacun
         self._styles: dict[tuple, dict] = {}  # courbes réglées à la main
+        self.calcules: CapteursCalcules | None = None
+        self._lissages: dict[str, float] = {}  # {capteur: durée en secondes}
         self._seuls: list[str] = []  # fichiers choisis un par un dans « Comparer… »
         self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
         self._droite: set[str] = set()  # capteurs de « Composer » lus sur l'axe de droite
@@ -402,8 +275,15 @@ class FenetrePrincipale(QMainWindow):
         separateur.setSizes([370, 1030])
         separateur.setCollapsible(0, False)
         separateur.setCollapsible(1, False)
-        self.setCentralWidget(separateur)
+        contenu = QWidget()
+        disposition = QVBoxLayout(contenu)
+        disposition.setContentsMargins(0, 0, 0, 0)
+        disposition.setSpacing(0)
+        disposition.addLayout(self._creer_barre())
+        disposition.addWidget(separateur, 1)
+        self.setCentralWidget(contenu)
         self.onglets.currentChanged.connect(self._tracer)
+        self.mode.currentChanged.connect(self._changer_mode)
 
         self._minuterie = QTimer(self, interval=PERIODE_AUTO_MS)
         self._minuterie.timeout.connect(self._actualiser_si_besoin)
@@ -425,13 +305,27 @@ class FenetrePrincipale(QMainWindow):
 
     # ----------------------------------------------------------- construction
 
-    def _creer_panneau_selection(self) -> QWidget:
+    def _creer_barre(self) -> QHBoxLayout:
+        """Onglets généraux et dossier ouvert, en haut de la fenêtre."""
+        self.mode = QTabBar()
+        self.mode.setObjectName("general")
+        self.mode.setExpanding(False)
+        self.mode.addTab("Courbes")
+        self.mode.addTab("Histogramme")
+        self.mode.setTabToolTip(HISTOGRAMME, "Comparer la moyenne, l'écart-type, le minimum ou le maximum")
         self.etiquette_dossier = QLabel()
         self.etiquette_dossier.setObjectName("titre")
-        self.etiquette_dossier.setMinimumWidth(50)
         choisir = habiller(QPushButton("Choisir un dossier…"), "dossier")
         choisir.clicked.connect(self._choisir_dossier)
+        barre = ligne(self.mode)
+        barre.addStretch()
+        barre.addWidget(self.etiquette_dossier)
+        barre.addSpacing(6)
+        barre.addWidget(choisir)
+        barre.setContentsMargins(10, 6, 10, 0)
+        return barre
 
+    def _creer_panneau_selection(self) -> QWidget:
         self.liste_fichiers = ListeACocher("Filtrer les fichiers")
         self.liste_fichiers.modifiee.connect(self._tracer)
         self.choix_groupe = QComboBox(placeholderText="Choisir un groupe de fichiers")
@@ -487,7 +381,10 @@ class FenetrePrincipale(QMainWindow):
         sections = QSplitter(Qt.Orientation.Vertical)
         sections.setChildrenCollapsible(False)
         sections.setHandleWidth(8)
-        sections.addWidget(carte(self.onglets))
+        self.choix_haut = QStackedWidget()
+        self.choix_haut.addWidget(self.onglets)
+        self.choix_haut.addWidget(self._creer_choix_histogramme())
+        sections.addWidget(carte(self.choix_haut))
         sections.addWidget(carte(fichiers))
         sections.setSizes([420, 330])
 
@@ -495,9 +392,6 @@ class FenetrePrincipale(QMainWindow):
         panneau.setMinimumWidth(320)
         disposition = QVBoxLayout(panneau)
         disposition.setContentsMargins(10, 10, 4, 4)
-        dossier = ligne(self.etiquette_dossier, choisir)
-        dossier.setStretch(0, 1)
-        disposition.addLayout(dossier)
         disposition.addWidget(sections, 1)
         # Sur un écran trop bas, le panneau défile au lieu d'agrandir la fenêtre.
         defilant = ZoneDefilante()
@@ -505,6 +399,50 @@ class FenetrePrincipale(QMainWindow):
         defilant.setMinimumWidth(panneau.minimumWidth() + defilant.verticalScrollBar().sizeHint().width())
         defilant.setWidget(panneau)
         return defilant
+
+    def _bouton_calcules(self) -> QPushButton:
+        bouton = habiller(QPushButton("Capteurs calculés…"), "calcul", "discret")
+        bouton.setToolTip(
+            "Créer un capteur à partir des autres, par exemple un écart de pression ou un rendement"
+        )
+        bouton.clicked.connect(self._ouvrir_calcules)
+        return bouton
+
+    def _creer_choix_histogramme(self) -> QWidget:
+        self.liste_capteurs = ListeACocher("Filtrer les capteurs")
+        self.liste_capteurs.modifiee.connect(self._tracer)
+        self.choix_valeur = QComboBox(toolTip="Le tableau et Excel donnent toutes les valeurs")
+        for cle, nom in VALEURS.items():
+            self.choix_valeur.addItem(nom, cle)
+        self.choix_valeur.currentIndexChanged.connect(self._tracer)
+        self.choix_barre = QComboBox()
+        self.choix_barre.addItem("Une barre par essai", FICHIER)
+        self.choix_barre.addItem("Une barre par groupe", GROUPE)
+        self.choix_barre.setToolTip(
+            "Par groupe : ceux de « Comparer… », sinon tous ceux qui contiennent des fichiers cochés"
+        )
+        self.choix_barre.currentIndexChanged.connect(self._tracer)
+        self.barres_ecart = QCheckBox("Écart-type", checked=True)
+        self.barres_ecart.setToolTip("Ajouter un trait de ± 1 écart-type autour de la moyenne")
+        self.barres_ecart.toggled.connect(self._tracer)
+        self.depuis_zero = QCheckBox("Échelle depuis zéro", checked=True)
+        self.depuis_zero.setToolTip(
+            "Décocher pour mieux voir de petits écarts entre de grandes valeurs, "
+            "par exemple des températures vers 300 K"
+        )
+        self.depuis_zero.toggled.connect(self._tracer)
+        options = ligne(self.barres_ecart, self.depuis_zero)
+        options.addStretch()
+        panneau = colonne(
+            QWidget(),
+            etirer(ligne(self.choix_valeur, self.choix_barre)),
+            options,
+            titre("Capteurs"),
+            self.liste_capteurs,
+            self._bouton_calcules(),
+        )
+        panneau.layout().setContentsMargins(3, 6, 3, 3)
+        return panneau
 
     def _creer_onglet_configuration(self) -> QWidget:
         self.choix_config = QComboBox(placeholderText="Aucune configuration")
@@ -613,6 +551,7 @@ class FenetrePrincipale(QMainWindow):
             axe,
             titre("Axe Y"),
             self.liste_y,
+            self._bouton_calcules(),
             self.bouton_droite,
             affichage,
             nom,
@@ -646,10 +585,17 @@ class FenetrePrincipale(QMainWindow):
         actualiser.setShortcut(QKeySequence("F5"))
         actualiser.clicked.connect(self.actualiser)
         self.auto = QCheckBox("Auto", toolTip="Actualiser dès qu'un CSV du dossier change")
-        vue = habiller(QPushButton("Vue complète", toolTip="Annuler le zoom"), "vue")
+        self.bouton_vue = habiller(QPushButton("Vue complète", toolTip="Annuler le zoom"), "vue")
+        self.bouton_barres = QPushButton("Barres", checkable=True, checked=True)
+        self.bouton_tableau = QPushButton("Tableau", checkable=True)
+        self.bouton_tableau.setToolTip("Toutes les valeurs clés en chiffres")
+        self._vues = QButtonGroup(self)
+        for bouton in (self.bouton_barres, self.bouton_tableau):
+            self._vues.addButton(bouton)
+        self.bouton_tableau.toggled.connect(self._tracer)
         self.bouton_copier = habiller(QPushButton("Copier"), "copier")
         self.bouton_copier.setToolTip(
-            "Copier l'image affichée, à coller dans PowerPoint. "
+            "Copier ce qui est affiché, à coller dans PowerPoint. Pour des courbes, "
             "Ctrl + C copie seulement le graphe sous la souris."
         )
         self.bouton_copier.clicked.connect(lambda: self.copier())
@@ -662,10 +608,12 @@ class FenetrePrincipale(QMainWindow):
         self.action_exporter_config.triggered.connect(lambda: self._exporter_config())
         self.action_exporter = menu.addAction("L'image affichée…")
         self.action_exporter.triggered.connect(lambda: self._exporter())
+        self.action_excel = menu.addAction("Les valeurs vers Excel…")
+        self.action_excel.triggered.connect(lambda: self._exporter_excel())
         self.bouton_exporter.setMenu(menu)
 
         self.graphes = ZoneGraphes()
-        vue.clicked.connect(self.graphes.vue_complete)
+        self.bouton_vue.clicked.connect(self.graphes.vue_complete)
         self.defilement = ZoneDefilante()
         self.defilement.setWidget(self.graphes)
         self.cadre_legende = QScrollArea(widgetResizable=True)
@@ -678,10 +626,21 @@ class FenetrePrincipale(QMainWindow):
             "Choisir la couleur, l'épaisseur, le trait ou les points de certaines courbes"
         )
         self.bouton_courbes.clicked.connect(lambda: self._modifier_courbes())
-        self.panneau_legende = colonne(QWidget(), self.cadre_legende, self.bouton_courbes)
+        self.bouton_lissage = habiller(QPushButton(), "lissage", "discret")
+        self.bouton_lissage.setToolTip("Lisser les capteurs bruités, sans changer les CSV")
+        self.bouton_lissage.clicked.connect(self._regler_lissage)
+        self.panneau_legende = colonne(
+            QWidget(), self.cadre_legende, self.bouton_lissage, self.bouton_courbes
+        )
+        self.panneau_legende.layout().setSpacing(0)
         self.panneau_legende.layout().setContentsMargins(0, 0, 0, 0)
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setObjectName("vide")
+        self.barres = ZoneBarres()
+        self.defilement_barres = ZoneDefilante()
+        self.defilement_barres.setWidget(self.barres)
+        self.defilement_barres.redimensionnee.connect(self.barres.ajuster)
+        self.tableau = Tableau()
 
         self.origine = QComboBox()
         self.origine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -693,9 +652,9 @@ class FenetrePrincipale(QMainWindow):
 
         limites = ligne(self.debut, self.fin, QLabel("Recaler sur"), self.origine)
         limites.addStretch()
-        actions = ligne(*self.navigation)
+        actions = ligne(*self.navigation, self.bouton_barres, self.bouton_tableau)
         actions.addStretch()
-        for w in (self.auto, actualiser, vue, self.bouton_copier, self.bouton_exporter):
+        for w in (self.auto, actualiser, self.bouton_vue, self.bouton_copier, self.bouton_exporter):
             actions.addWidget(w)
 
         panneau = QWidget()
@@ -706,7 +665,7 @@ class FenetrePrincipale(QMainWindow):
         traces = ligne(self.defilement, self.panneau_legende)
         traces.setSpacing(0)
         traces.setStretch(0, 1)
-        cadre = carte(traces, self.message_vide)
+        cadre = carte(traces, self.defilement_barres, self.tableau, self.message_vide)
         cadre.layout().setContentsMargins(4, 4, 4, 4)
         disposition.addWidget(cadre, 1)
         return panneau
@@ -736,6 +695,12 @@ class FenetrePrincipale(QMainWindow):
         except (OSError, ValueError) as e:
             self.groupes = None
             QMessageBox.warning(self, "Groupes de fichiers indisponibles", str(e))
+        try:
+            self.calcules = CapteursCalcules(chemin)
+            dossier.definir_calcules(self.calcules.formules)
+        except (OSError, ValueError) as e:
+            self.calcules = None
+            QMessageBox.warning(self, "Capteurs calculés indisponibles", str(e))
         crees = self._separer_fichiers()
         self._dernier_groupe = ""
         self._remplir_groupes()
@@ -745,7 +710,8 @@ class FenetrePrincipale(QMainWindow):
 
         fichiers, compares, rouge, seuls = self._derniers_fichiers()
         self._rouge = tuple(rouge)
-        self._styles = self._lire_styles().get(str(dossier.dossier), {})
+        self._styles = {tuple(cle): s for cle, s in self._lire_reglage("styles", [])}
+        self._lissages = dict(self._lire_reglage("lissages", {}))
         self._compares = [g for g in compares if self.groupes and g in self.groupes]
         self._seuls = [f for f in seuls if f in dossier.fichiers]
         self.liste_fichiers.remplir(dossier.fichiers, fichiers)
@@ -756,6 +722,7 @@ class FenetrePrincipale(QMainWindow):
         self.fin.definir(Limite())
         self._definir_origine(self.reglages.value("origine", "") or "")
         self._composer(Graphe())
+        self._reprendre_histogramme()
         # Reprendre la dernière configuration utilisée, sinon la première.
         self._remplir_configs(self.reglages.value("configuration", ""))
         self.onglets.setCurrentIndex(0)
@@ -793,18 +760,24 @@ class FenetrePrincipale(QMainWindow):
         compares, rouge, seuls = [*suite, *[[], AUCUN_ROUGE, []][len(suite) :]]
         return fichiers, compares, rouge, seuls
 
-    def _lire_styles(self) -> dict[str, dict[tuple, dict]]:
-        """Courbes réglées à la main, par dossier."""
+    def _lire_reglage(self, cle: str, defaut):
+        """Réglage retenu sur ce PC pour le dossier ouvert."""
         try:
-            tous = json.loads(self.reglages.value("styles", ""))
-            return {d: {tuple(cle): s for cle, s in styles} for d, styles in tous.items()}
+            valeur = json.loads(self.reglages.value(cle, "")).get(str(self.dossier.dossier), defaut)
         except (AttributeError, TypeError, ValueError):
-            return {}
+            return defaut
+        return valeur if isinstance(valeur, type(defaut)) else defaut
+
+    def _ecrire_reglage(self, cle: str, valeur) -> None:
+        try:
+            tous = dict(json.loads(self.reglages.value(cle, "")))
+        except (TypeError, ValueError):
+            tous = {}
+        tous[str(self.dossier.dossier)] = valeur
+        self.reglages.setValue(cle, json.dumps({d: v for d, v in tous.items() if v}))
 
     def _enregistrer_styles(self) -> None:
-        tous = {**self._lire_styles(), str(self.dossier.dossier): self._styles}
-        tous = {d: [[cle, s] for cle, s in styles.items()] for d, styles in tous.items() if styles}
-        self.reglages.setValue("styles", json.dumps(tous))
+        self._ecrire_reglage("styles", [[cle, s] for cle, s in self._styles.items()])
 
     def _modifier_courbes(self, cles: Iterable[tuple] = ()) -> None:
         def tracer():
@@ -813,6 +786,39 @@ class FenetrePrincipale(QMainWindow):
 
         legende = self.graphes.legende
         EditionCourbes(self, self._styles, lambda: legende.entrees, tracer, cles).exec()
+
+    def _regler_lissage(self) -> None:
+        def appliquer(lissages: dict[str, float]) -> None:
+            self._lissages = lissages
+            self._ecrire_reglage("lissages", lissages)
+            self._tracer()
+
+        affiches = {c for g in self._graphes_a_tracer() for c in (g.x, *g.y)}
+        fichiers = self.liste_fichiers.coches()
+        temps = self.dossier.charger(fichiers[0]).get(TEMPS, np.array([])) if fichiers else np.array([])
+        cadence = float(np.median(np.diff(temps))) if len(temps) > 1 else np.nan
+        ReglageLissage(
+            self, self._lissages, self.dossier.capteurs, affiches, cadence, appliquer
+        ).exec()
+
+    def _ouvrir_calcules(self) -> None:
+        if not self.dossier or self.calcules is None:
+            return
+
+        def changer() -> None:
+            self.dossier.definir_calcules(self.calcules.formules)
+            self._rafraichir()
+
+        def graphes_utilisant(capteur: str) -> list[str]:
+            configs = self.configurations
+            return [
+                g.nom
+                for n in (configs.noms if configs else [])
+                for g in configs[n].graphes
+                if capteur in (g.x, *g.y)
+            ]
+
+        EditionCalcules(self, self.calcules, self.dossier, changer, graphes_utilisant).exec()
 
     def _proposer_origines(self, reperes: Iterable[str]) -> None:
         """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
@@ -842,11 +848,16 @@ class FenetrePrincipale(QMainWindow):
             self.auto.setChecked(False)
             QMessageBox.warning(self, "Actualisation impossible", str(e))
             return
+        self._rafraichir()
+
+    def _rafraichir(self) -> None:
+        """Remplit de nouveau les listes, en gardant les choix en cours, puis retrace."""
         self.liste_fichiers.remplir(self.dossier.fichiers, self.liste_fichiers.coches())
         self.debut.proposer(self.dossier.reperes)
         self.fin.proposer(self.dossier.reperes)
         self._proposer_origines(self.dossier.reperes)
         self._composer(self.graphe_compose(), self._graphe_modifie)
+        self.liste_capteurs.remplir(self.dossier.capteurs, self.liste_capteurs.coches())
         nom = self.choix_config.currentText()
         self._remplir_configs(nom)
         self._remplir_graphes([e.text() for e in self.liste_graphes.selectedItems()])
@@ -880,20 +891,20 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_courbes.setText(
             f"Style des courbes ({reglees})…" if reglees else "Style des courbes…"
         )
-        self.panneau_legende.setFixedWidth(
-            max(largeur + barre, self.bouton_courbes.sizeHint().width())
-        )
+        nb = len(self._lissages)
+        self.bouton_lissage.setText(f"Lissage ({nb} capteur{'s' if nb > 1 else ''})…" if nb else "Lissage…")
+        boutons = max(b.sizeHint().width() for b in (self.bouton_courbes, self.bouton_lissage))
+        self.panneau_legende.setFixedWidth(max(largeur + barre, boutons))
 
     def _redisposer(self) -> None:
         self._ajuster_legende()
         if self.defilement.isVisible() and self.graphes.a_redisposer():
             self._tracer()
 
-    def _lire_donnees(self, graphes: list[Graphe], fichiers: list[str]):
-        """Données utiles aux graphes, entre les limites et recalées, et fichiers sans repère."""
-        origine = Limite(self.origine.currentData())
+    def _lire_donnees(self, capteurs: set[str], fichiers: list[str], lissages: dict[str, float]):
+        """Mesures de ces capteurs, entre les limites et recalées, et fichiers sans repère."""
+        origine = Limite(self._origine_utile())
         donnees, sans_repere = {f: {} for f in fichiers}, []
-        utiles = {c for g in graphes for c in (g.x, *g.y)}
         for f in fichiers:
             t0 = instant(self.debut.valeur(), f, self.dossier.reperes, -np.inf)
             t1 = instant(self.fin.valeur(), f, self.dossier.reperes, np.inf)
@@ -906,23 +917,44 @@ class FenetrePrincipale(QMainWindow):
             t1 += zero if self.fin.valeur().repere == FIXE else 0
             colonnes = self.dossier.charger(f)
             if colonnes:
-                garder = (colonnes[TEMPS] >= t0) & (colonnes[TEMPS] <= t1)
-                donnees[f] = {c: v[garder] for c, v in colonnes.items() if c in utiles}
+                temps = colonnes[TEMPS]
+                garder = (temps >= t0) & (temps <= t1)
+                for c in capteurs & colonnes.keys():
+                    # Lisser avant de couper : les limites ne changent pas les valeurs.
+                    v = lisser(temps, colonnes[c], lissages[c]) if c in lissages else colonnes[c]
+                    donnees[f][c] = v[garder]
                 if TEMPS in donnees[f]:
                     donnees[f][TEMPS] = donnees[f][TEMPS] - zero
         return donnees, sans_repere
 
+    def _origine_utile(self) -> str:
+        """Repère de recalage. Les valeurs clés n'en dépendent que si une limite est un temps fixe."""
+        fixe = FIXE in (self.debut.valeur().repere, self.fin.valeur().repere)
+        courbes = self.mode.currentIndex() == COURBES
+        return self.origine.currentData() if courbes or fixe else EXTREMITE
+
+    def _lire_courbes(self, graphes: list[Graphe], fichiers: list[str]):
+        utiles = {c for g in graphes for c in (g.x, *g.y)}
+        return self._lire_donnees(utiles, fichiers, self._lissages)
+
     def _habillage(self) -> dict:
         """Ce qui change l'aspect des graphes sans changer leur liste."""
         origine = self.origine.currentData()
+        return {
+            "limites": (self.debut.valeur(), self.fin.valeur(), origine),
+            "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
+            "lissages": self._lissages,
+            **self._attributions(),
+        }
+
+    def _attributions(self) -> dict:
+        """Ce qui donne à chaque fichier sa couleur."""
         genre, nom = self._rouge
         groupes = {}
         for g in self._compares:
             for f in self.groupes[g]:
                 groupes.setdefault(f, g)  # dans deux groupes : le premier compte
         return {
-            "limites": (self.debut.valeur(), self.fin.valeur(), origine),
-            "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
             "groupes": groupes or None,
             "seuls": self._seuls if groupes else [],
             "rouges": self._fichiers_rouges(),
@@ -930,10 +962,13 @@ class FenetrePrincipale(QMainWindow):
             "nom_rouge": nom if genre == GROUPE else nom.rsplit(".", 1)[0],
         }
 
+    def _changer_mode(self, mode: int) -> None:
+        self.choix_haut.setCurrentIndex(mode)
+        self._tracer()
+
     def _tracer(self) -> None:
-        graphes = self._graphes_a_tracer()
+        histogramme = self.mode.currentIndex() == HISTOGRAMME
         fichiers = self.liste_fichiers.coches()
-        donnees, sans_repere = {}, []
         self._remplir_rouge(fichiers)
         if self.dossier:
             self.reglages.setValue(
@@ -943,10 +978,26 @@ class FenetrePrincipale(QMainWindow):
                 ),
             )
             self.reglages.setValue("origine", self.origine.currentData())
+        for w in (self.bouton_vue, self.action_exporter_config):
+            w.setVisible(not histogramme)
+        for w in (self.bouton_barres, self.bouton_tableau, self.action_excel):
+            w.setVisible(histogramme)
+        for w in (self.defilement, self.panneau_legende) if histogramme else (
+            self.defilement_barres,
+            self.tableau,
+        ):
+            w.hide()
+        if histogramme:
+            self._montrer_histogramme(fichiers)
+        else:
+            self._tracer_courbes(fichiers)
+
+    def _tracer_courbes(self, fichiers: list[str]) -> None:
+        graphes, donnees, sans_repere = self._graphes_a_tracer(), {}, []
         if self.dossier and fichiers:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                donnees, sans_repere = self._lire_donnees(graphes, fichiers)
+                donnees, sans_repere = self._lire_courbes(graphes, fichiers)
             finally:
                 QApplication.restoreOverrideCursor()
         # Les couleurs dépendent de tous les fichiers cochés, même sans repère.
@@ -973,7 +1024,10 @@ class FenetrePrincipale(QMainWindow):
             return "Choisissez le dossier qui contient vos fichiers CSV."
         if not self.dossier.fichiers:
             return "Ce dossier ne contient aucun fichier CSV."
-        if self.onglets.currentIndex() == 1:
+        if self.mode.currentIndex() == HISTOGRAMME:
+            if not self.liste_capteurs.coches():
+                return "Cochez un ou plusieurs capteurs à comparer."
+        elif self.onglets.currentIndex() == 1:
             if not self.liste_y.coches():
                 return "Cochez un ou plusieurs capteurs pour l'axe Y."
         elif not self._config():
@@ -1000,6 +1054,7 @@ class FenetrePrincipale(QMainWindow):
             if choisis and not any(c in capteurs for capteurs in choisis)
         }
         self.liste_y.annoter(absents)
+        self.liste_capteurs.annoter(absents)
         config = self._config()
         self.liste_graphes.blockSignals(True)
         for i, g in enumerate(config.graphes if config else []):
@@ -1028,7 +1083,9 @@ class FenetrePrincipale(QMainWindow):
             messages.append("Pas de données pour " + resume(manquants))
         self.statusBar().showMessage(
             ".  ".join(messages)
-            or "Molette : zoom, glisser : déplacer, clic droit + glisser : étirer un axe."
+            or "Passer la souris sur une barre donne toutes ses valeurs."
+            if messages or self.mode.currentIndex() == HISTOGRAMME
+            else "Molette : zoom, glisser : déplacer, clic droit + glisser : étirer un axe."
         )
 
     def _maj_boutons(self) -> None:
@@ -1052,6 +1109,226 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_remplacer.setEnabled(bool(compose.y))
         self.bouton_remplacer.setVisible(self._graphe_modifie is not None)
 
+    # ------------------------------------------------------------ histogramme
+
+    def _reprendre_histogramme(self) -> None:
+        """Choix de l'onglet « Histogramme » à la dernière utilisation de ce dossier."""
+        retenus = self._lire_reglage("histogramme", {})
+        self.liste_capteurs.remplir(self.dossier.capteurs, retenus.get("capteurs", []))
+        for liste, cle in ((self.choix_valeur, "valeur"), (self.choix_barre, "barre")):
+            liste.blockSignals(True)
+            liste.setCurrentIndex(max(0, liste.findData(retenus.get(cle))))
+            liste.blockSignals(False)
+        for case, cle in ((self.barres_ecart, "ecart"), (self.depuis_zero, "zero")):
+            case.blockSignals(True)
+            case.setChecked(bool(retenus.get(cle, True)))
+            case.blockSignals(False)
+
+    def _montrer_histogramme(self, fichiers: list[str]) -> None:
+        capteurs, par_groupe = self.liste_capteurs.coches(), self.choix_barre.currentData() == GROUPE
+        valeur = self.choix_valeur.currentData()
+        lignes, sans_repere, manquants = [], [], []
+        if self.dossier:
+            self._ecrire_reglage(
+                "histogramme",
+                {
+                    "capteurs": capteurs,
+                    "valeur": valeur,
+                    "barre": self.choix_barre.currentData(),
+                    "ecart": self.barres_ecart.isChecked(),
+                    "zero": self.depuis_zero.isChecked(),
+                },
+            )
+        if capteurs and fichiers:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                lignes, sans_repere, manquants = self._lignes_histogramme(capteurs, fichiers, par_groupe)
+            finally:
+                QApplication.restoreOverrideCursor()
+        self.barres.remplir(
+            lignes,
+            capteurs,
+            valeur,
+            self.barres_ecart.isChecked(),
+            self.depuis_zero.isChecked(),
+            " ".join(self._notes_histogramme(par_groupe)),
+        )
+        self._annoter_listes(fichiers)
+        self._maj_boutons()
+        self.barres_ecart.setEnabled(valeur == "moyenne")
+        pret, en_tableau = not self.barres.vide, self.bouton_tableau.isChecked()
+        if pret and en_tableau:
+            self.tableau.remplir(*tableau(lignes, capteurs, par_groupe))
+        self.defilement_barres.setVisible(pret and not en_tableau)
+        self.tableau.setVisible(pret and en_tableau)
+        self.message_vide.setVisible(not pret)
+        self.message_vide.setText(self._consigne(fichiers))
+        self.bouton_copier.setEnabled(pret)
+        self.action_exporter.setEnabled(pret and not en_tableau)
+        self.action_excel.setEnabled(pret)
+        self._afficher_etat(sans_repere, manquants)
+
+    def _lignes_histogramme(
+        self, capteurs: list[str], fichiers: list[str], par_groupe: bool
+    ) -> tuple[list[Ligne], list[str], list[str]]:
+        """Valeurs clés des mesures brutes, par essai ou par groupe.
+
+        Renvoie aussi les fichiers sans repère et les couples fichier / capteur sans données.
+        """
+        donnees, sans_repere = self._lire_donnees(set(capteurs), fichiers, {})
+        self.graphes.attribuer(fichiers, **self._attributions())  # mêmes couleurs que les courbes
+        essais, manquants = {}, []
+        for f in fichiers:
+            essai = Ligne(
+                sans_extension(f), self.graphes.couleur_fichier(f), groupe=self.graphes.section(f)
+            )
+            for c in capteurs:
+                if c in donnees[f] and (cles := valeurs_cles(donnees[f][c])):
+                    essai.cles[c] = cles
+                    continue
+                if f in self.dossier.erreurs:
+                    essai.absents[c] = "lecture impossible"
+                elif c not in self.dossier.capteurs_par_fichier[f]:
+                    essai.absents[c] = "capteur absent"
+                elif f in sans_repere:
+                    essai.absents[c] = "temps d'intérêt non défini"
+                else:
+                    essai.absents[c] = "aucune mesure"
+                if f not in sans_repere:
+                    manquants.append(f"{f} / {c}")
+            essais[f] = essai
+        if par_groupe:
+            lignes = self._lignes_groupes(capteurs, essais)
+        elif self._compares:
+            sections: dict[str, list[Ligne]] = {}
+            for essai in essais.values():
+                sections.setdefault(essai.groupe, []).append(essai)
+            lignes = sections.pop("", [])  # fichiers seuls, comme dans la légende des courbes
+            for groupe in [g for g in [*self._compares, AUTRES] if g in sections]:
+                lignes.append(Ligne(groupe, self.graphes.couleur_groupe(groupe), titre=True))
+                lignes += sections[groupe]
+        else:
+            lignes = list(essais.values())
+        return lignes, sans_repere, manquants
+
+    def _lignes_groupes(self, capteurs: list[str], essais: dict[str, Ligne]) -> list[Ligne]:
+        """Une ligne par groupe comparé, sinon par groupe qui contient des fichiers cochés."""
+        noms = self._compares or (self.groupes.noms if self.groupes else [])
+        groupes = {g: [f for f in dict.fromkeys(self.groupes[g]) if f in essais] for g in noms}
+        groupes = {g: fichiers for g, fichiers in groupes.items() if fichiers}
+        ranges = {f for fichiers in groupes.values() for f in fichiers}
+        seuls = [f for f in self._seuls if f in essais] if self._compares else []
+        rouges = self._fichiers_rouges()
+        lignes = [essais[f] for f in seuls]
+        for f, essai in zip(seuls, lignes):
+            essai.essais = {c: [(cles, f in rouges)] for c, cles in essai.cles.items()}
+        if autres := [f for f in essais if f not in ranges and f not in seuls]:
+            groupes[AUTRES] = autres
+        for i, (g, fichiers) in enumerate(groupes.items()):
+            if self._rouge == (GROUPE, g) and rouges:
+                teinte = ROUGE
+            elif self._compares or g == AUTRES:
+                teinte = self.graphes.couleur_groupe(g)
+            else:
+                teinte = nuance(i, len(groupes), 0)
+            total = len(set(self.groupes[g]) & set(self.dossier.fichiers)) if g != AUTRES else len(fichiers)
+            nb = f"{len(fichiers)} sur {total}" if len(fichiers) < total else str(total)
+            groupe = Ligne(f"{g} ({nb})", teinte)
+            for c in capteurs:
+                siens = [(essais[f].cles[c], f in rouges) for f in fichiers if c in essais[f].cles]
+                if siens:
+                    groupe.essais[c] = siens
+                    groupe.cles[c] = rassembler([cles for cles, _ in siens])
+                else:
+                    groupe.absents[c] = "aucune mesure"
+            lignes.append(groupe)
+        return lignes
+
+    def _texte_limites(self) -> str:
+        def ecrire(limite: Limite, extremite: str) -> str:
+            if limite.repere == EXTREMITE:
+                return extremite
+            if limite.repere == FIXE:
+                return f"{limite.decalage:g} s"
+            signe = "+" if limite.decalage > 0 else "-"
+            return limite.repere + (f" {signe} {abs(limite.decalage):g} s" if limite.decalage else "")
+
+        debut, fin = self.debut.valeur(), self.fin.valeur()
+        if debut.repere == fin.repere == EXTREMITE:
+            return "sur toute la durée des essais"
+        origine = f" (temps depuis {self._origine_utile()})" if self._origine_utile() else ""
+        return f"de {ecrire(debut, 'début du fichier')} à {ecrire(fin, 'fin du fichier')}{origine}"
+
+    def _notes_histogramme(self, par_groupe: bool) -> list[str]:
+        """Comment lire les barres : écrit sous le graphique, donc aussi dans les images."""
+        valeur, ecart = self.choix_valeur.currentData(), self.barres_ecart.isChecked()
+        limites = self._texte_limites()
+        if par_groupe:
+            notes = [
+                {
+                    "moyenne": "Moyenne des moyennes des essais du groupe, chaque essai compte autant",
+                    "ecart": "Moyenne des écarts-types des essais du groupe",
+                    "mini": "Plus petite mesure du groupe",
+                    "maxi": "Plus grande mesure du groupe",
+                    "etendue": "Plus grande mesure du groupe moins la plus petite",
+                }[valeur]
+                + f", {limites}.",
+                "Points : valeur de chaque essai.",
+            ]
+            trait = "Trait fin : ± 1 écart-type entre les moyennes des essais."
+        else:
+            notes = [f"{VALEURS[valeur]} de chaque essai, {limites}."]
+            trait = "Trait fin : ± 1 écart-type des mesures de l'essai."
+        if valeur == "moyenne" and ecart:
+            notes.append(trait)
+        if not self.depuis_zero.isChecked():
+            notes.append("Attention : l'échelle ne part pas de zéro.")
+        return [*notes, "Calculé sur les mesures brutes, sans lissage."]
+
+    def _exporter_excel(self) -> None:
+        depart = Path(self.reglages.value("export", "") or "") / "valeurs cles.xlsx"
+        chemin, _ = QFileDialog.getSaveFileName(
+            self, "Enregistrer les valeurs", str(depart), "Classeur Excel (*.xlsx)"
+        )
+        if not chemin:
+            return
+        try:
+            self.exporter_excel(chemin)
+        except ImportError:
+            QMessageBox.warning(
+                self,
+                "Export Excel indisponible",
+                "Il manque un composant. Fermez l'outil puis relancez-le avec Lancer_Post_csv.bat, "
+                "connecté à Internet, pour l'installer.\n\nEn attendant, « Copier » dans la vue "
+                "« Tableau » permet de coller les valeurs dans Excel.",
+            )
+        except OSError as e:
+            QMessageBox.warning(
+                self, "Export impossible", f"{e}\n\nLe fichier est peut-être ouvert dans Excel."
+            )
+        else:
+            self.statusBar().showMessage(f"Valeurs enregistrées dans {chemin}", 8000)
+
+    def exporter_excel(self, chemin: str) -> None:
+        """Toutes les valeurs clés des capteurs et fichiers cochés."""
+        par_groupe, capteurs = self.choix_barre.currentData() == GROUPE, self.barres.capteurs
+        informations = [
+            ("Dossier", str(self.dossier.dossier)),
+            ("Période", self._texte_limites()),
+            ("Mesures", "Brutes, sans lissage"),
+            ("Écart-type", "Comme ECARTYPE.STANDARD d'Excel"),
+        ]
+        if par_groupe:
+            informations += [
+                ("Moyenne d'un groupe", "Moyenne des moyennes des essais, chaque essai compte autant"),
+                ("Écart-type d'un groupe", "Moyenne des écarts-types des essais"),
+                ("Écart-type entre essais", "Écart-type des moyennes des essais"),
+                ("Minimum et maximum d'un groupe", "Extrêmes de toutes les mesures du groupe"),
+            ]
+        for nom, formule in self.dossier.calcules.items():
+            informations.append((f"Capteur calculé : {nom}", formule.texte))
+        ecrire_excel(chemin, self.barres.lignes, capteurs, par_groupe, informations)
+
     # ------------------------------------------------------------- défilement
 
     def _voisin(self, sens: int) -> int | None:
@@ -1073,7 +1350,7 @@ class FenetrePrincipale(QMainWindow):
 
     def _maj_navigation(self) -> None:
         for w in self.navigation:
-            w.setVisible(self.onglets.currentIndex() == 0)
+            w.setVisible(self.mode.currentIndex() == COURBES and self.onglets.currentIndex() == 0)
         self.bouton_precedent.setEnabled(self._voisin(-1) is not None)
         self.bouton_suivant.setEnabled(self._voisin(1) is not None)
         lignes = [i.row() + 1 for i in self.liste_graphes.selectedIndexes()]
@@ -1537,6 +1814,14 @@ class FenetrePrincipale(QMainWindow):
 
     def copier(self, nom: str | None = None) -> None:
         """Met dans le presse-papiers le graphe nommé, ou tout ce qui est affiché."""
+        if not self.tableau.isHidden():
+            QApplication.clipboard().setText(self.tableau.texte())
+            self.statusBar().showMessage("Tableau copié : Ctrl + V pour coller dans Excel.", 5000)
+            return
+        if not self.defilement_barres.isHidden():
+            QApplication.clipboard().setImage(self.barres.image())
+            self.statusBar().showMessage("Image copiée : Ctrl + V pour coller dans PowerPoint ou Word.", 5000)
+            return
         if self.defilement.isHidden():
             return
         QApplication.clipboard().setImage(self.graphes.image(nom))
@@ -1594,7 +1879,7 @@ class FenetrePrincipale(QMainWindow):
                 avancement.setValue(i)
                 if avancement.wasCanceled():
                     break
-                donnees, _ = self._lire_donnees([graphe], fichiers)
+                donnees, _ = self._lire_courbes([graphe], fichiers)
                 zone.tracer([graphe], fichiers, donnees, **self._habillage())
                 if zone.vide:
                     sans_donnees.append(graphe.nom)
@@ -1619,12 +1904,19 @@ class FenetrePrincipale(QMainWindow):
         return reponse == QMessageBox.StandardButton.Yes
 
     def _exporter(self) -> None:
+        histogramme = self.mode.currentIndex() == HISTOGRAMME
         chemin, _ = QFileDialog.getSaveFileName(
-            self, "Exporter les graphes", "graphes.png", "Image PNG (*.png)"
+            self,
+            "Exporter l'image",
+            "histogramme.png" if histogramme else "graphes.png",
+            "Image PNG (*.png)",
         )
         if chemin:
             try:
-                self.graphes.exporter_png(chemin)
+                if not histogramme:
+                    self.graphes.exporter_png(chemin)
+                elif not self.barres.image().save(chemin, "PNG"):
+                    raise OSError(f"impossible d'écrire {chemin}")
             except OSError as e:
                 QMessageBox.warning(self, "Export impossible", str(e))
 

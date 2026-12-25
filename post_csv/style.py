@@ -229,6 +229,18 @@ QTabBar::tab {
 QTabBar::tab:hover { color: ENCRE; }
 QTabBar::tab:selected { color: #1b62b8; border-bottom-color: BLEU; }
 
+QTabBar#general::tab { font-size: 11pt; font-weight: 600; padding: 6px 16px 8px 16px; }
+
+QPushButton:checked { background: #e8f1fc; border-color: #9dc1ee; color: #1b62b8; }
+
+QTableWidget { background: white; alternate-background-color: #f7f9fc; gridline-color: #e6e9ee; }
+QTableWidget::item { padding: 2px 6px; }
+QTableWidget::item:selected { background: #dbe9fb; color: #124a8c; }
+QHeaderView::section {
+    background: #f1f3f7; border: none; border-right: 1px solid #e0e4ea;
+    border-bottom: 1px solid #e0e4ea; padding: 5px 18px 5px 6px; font-weight: 600;
+}
+
 QMenu { background: white; border: 1px solid LIGNE; padding: 4px; }
 QMenu::item { padding: 6px 22px 6px 12px; border-radius: 4px; }
 QMenu::item:selected { background: #dbe9fb; color: #124a8c; }

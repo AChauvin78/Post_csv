@@ -293,6 +293,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._rouges: frozenset[str] = frozenset()
         self._nom_rouge = ""
         self._titre_temps = TEMPS
+        self._lissages: dict[str, float] = {}
         self._proxy = pg.SignalProxy(
             self.scene().sigMouseMoved, rateLimit=40, slot=lambda args: self._survoler(args[0])
         )
@@ -311,33 +312,21 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         rouges: frozenset[str] = frozenset(),
         nom_rouge: str = "",
         styles: dict[tuple, dict] | None = None,
+        lissages: dict[str, float] | None = None,
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
-        `groupes` ({fichier: groupe}) donne une famille de couleurs à chaque groupe.
-        Les fichiers `seuls` ont chacun la leur, même s'ils sont aussi dans un groupe.
-        `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
-        `styles` : réglages à la main, par fichier (FICHIER, f), par capteur (CAPTEUR, c) ou par
-        courbe (COUPLE, f, c), selon ce que désigne sa ligne de légende.
+        `lissages` ({capteur: durée}) : capteurs déjà lissés dans `donnees`, à signaler.
+        Voir `attribuer` pour les autres réglages.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
         garder = limites == self._limites
         zooms = self._lire_zooms() if garder else {}
         zooms_droite = self._lire_zooms_droite() if garder else {}
-        if groupes:
-            seuls = {f: SEUL + f for f in seuls}
-            groupes = {f: g for f, g in groupes.items() if f not in seuls} | seuls
-        self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
-        self._rouges, self._nom_rouge, self._styles = rouges, nom_rouge, styles or {}
-        self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
-        self._rangs, tailles = {}, dict.fromkeys(self._numeros_groupes, 0)
-        for f, g in (groupes or {}).items():  # rang stable, même si des fichiers sont décochés
-            self._rangs[f] = tailles[g]
-            tailles[g] += 1
-        self._graphes = {g.nom: g for g in graphes}
-        self._fichiers, self._nb_fichiers = list(fichiers), len(fichiers)
-        self._numeros_fichiers.mettre_a_jour(fichiers)
         self._effacer_survol()
+        self._limites, self._titre_temps, self._lissages = limites, titre_temps, lissages or {}
+        self.attribuer(fichiers, groupes, seuls, rouges, nom_rouge, styles)
+        self._graphes = {g.nom: g for g in graphes}
         self.clear()
         self._cadres, self._courbes = {}, {}
         manquants, a_placer = [], []
@@ -358,6 +347,62 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             if cle in self._cadres and self._cadres[cle].vb.droite:
                 self._cadres[cle].vb.droite.setYRange(*plage, padding=0)
         return list(dict.fromkeys(manquants))
+
+    def attribuer(
+        self,
+        fichiers: list[str],
+        groupes: dict[str, str] | None = None,
+        seuls: Iterable[str] = (),
+        rouges: frozenset[str] = frozenset(),
+        nom_rouge: str = "",
+        styles: dict[tuple, dict] | None = None,
+    ) -> None:
+        """Choisit la couleur de chaque fichier, sans rien tracer.
+
+        `groupes` ({fichier: groupe}) donne une famille de couleurs à chaque groupe.
+        Les fichiers `seuls` ont chacun la leur, même s'ils sont aussi dans un groupe.
+        `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
+        `styles` : réglages à la main, par fichier (FICHIER, f), par capteur (CAPTEUR, c) ou par
+        courbe (COUPLE, f, c), selon ce que désigne sa ligne de légende.
+        """
+        if groupes:
+            seuls = {f: SEUL + f for f in seuls}
+            groupes = {f: g for f, g in groupes.items() if f not in seuls} | seuls
+        self._groupes = groupes
+        self._rouges, self._nom_rouge, self._styles = rouges, nom_rouge, styles or {}
+        self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
+        self._rangs, tailles = {}, dict.fromkeys(self._numeros_groupes, 0)
+        for f, g in (groupes or {}).items():  # rang stable, même si des fichiers sont décochés
+            self._rangs[f] = tailles[g]
+            tailles[g] += 1
+        self._fichiers, self._nb_fichiers = list(fichiers), len(fichiers)
+        self._numeros_fichiers.mettre_a_jour(fichiers)
+
+    def section(self, fichier: str) -> str:
+        """Groupe comparé auquel le fichier appartient ; vide pour un fichier seul."""
+        if not self._groupes:
+            return ""
+        groupe = self._groupes.get(fichier, AUTRES)
+        return "" if groupe.startswith(SEUL) else groupe
+
+    def couleur_groupe(self, groupe: str) -> str:
+        n = self._numeros_groupes.get(groupe)
+        return gris(1) if n is None else nuance(n, len(self._numeros_groupes), 0)
+
+    def couleur_fichier(self, fichier: str) -> str:
+        """Couleur du fichier dans un graphe où elle le désigne, réglage à la main compris."""
+        if fichier in self._rouges:
+            return ROUGE
+        return self._styles.get((FICHIER, fichier), {}).get("couleur") or self._teinte(fichier)
+
+    def _teinte(self, fichier: str, nb: int = 1, i: int = 0) -> str:
+        """Couleur automatique ; `i` parmi `nb` si le fichier a plusieurs couleurs."""
+        groupe = (self._groupes or {}).get(fichier)
+        rang = self._rangs[fichier] if groupe else self._numeros_fichiers[fichier]
+        rang = rang * nb + i
+        if groupe:
+            return nuance(self._numeros_groupes[groupe], len(self._numeros_groupes), rang)
+        return gris(rang) if self._groupes else couleur(rang)
 
     def _placer(self, a_placer: list[tuple]) -> None:
         """Empile les cadres, ou les range en colonnes si l'écran est large.
@@ -461,7 +506,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 self._ajuster_trait(c, self._finesse)
 
     def _titre_x(self, x: str) -> str:
-        return self._titre_temps if x == TEMPS else x
+        return self._titre_temps if x == TEMPS else self._nommer(x)
+
+    def _nommer(self, capteur: str) -> str:
+        """Nom affiché partout : il signale un capteur lissé, à l'écran comme dans les images."""
+        duree = self._lissages.get(capteur)
+        return f"{capteur} (lissé {duree:g} s)" if duree else capteur
 
     def _habiller(self, cadre: pg.PlotItem, graphe: Graphe, courbes: list[Courbe]) -> None:
         """Axes, titres et grille. L'axe de droite n'existe que s'il reste une courbe à gauche."""
@@ -476,7 +526,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         cadre.setMenuEnabled(False)
         titres = {
             "bottom": self._titre_x(graphe.x),
-            "left": ", ".join(gauche) if droite or len(gauche) == 1 else "",
+            "left": ", ".join(map(self._nommer, gauche)) if droite or len(gauche) == 1 else "",
         }
         if droite:
             vue = VueDroite(cadre)
@@ -486,7 +536,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             cadre.showAxis("right")
             cadre.getAxis("right").linkToView(vue)
             cadre.getAxis("right").setGrid(False)
-            titres["right"] = ", ".join(droite)
+            titres["right"] = ", ".join(map(self._nommer, droite))
         seuls = {"left": gauche, "right": droite}
         for cote, titre in titres.items():
             axe = cadre.getAxis(cote)
@@ -545,17 +595,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         trait = TRAITS[nc % len(TRAITS)] if plusieurs else None
         if c.rouge:
             return ROUGE, trait
+        if sens != COUPLE:
+            return self._teinte(c.fichier), trait
         if self._groupes:
-            groupe = self._groupes.get(c.fichier)
-            rang = self._rangs.get(c.fichier) if groupe else self._numeros_fichiers[c.fichier]
-            if sens == COUPLE:
-                rang = rang * len(graphe.y) + graphe.y.index(c.capteur)
-            if not groupe:
-                return gris(rang), trait
-            return nuance(self._numeros_groupes[groupe], len(self._numeros_groupes), rang), trait
-        if sens == COUPLE:
-            return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
-        return couleur(self._numeros_fichiers[c.fichier]), trait
+            return self._teinte(c.fichier, len(graphe.y), graphe.y.index(c.capteur)), trait
+        return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
 
     def _separe(self, graphe: Graphe) -> bool:
         """Vrai si la couleur désigne le fichier et le trait le capteur, chacun sur sa ligne."""
@@ -615,7 +659,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                         propre = sens[n] == CAPTEUR
                         lignes.append(
                             Entree(
-                                y + self._cote(siennes[0]),
+                                self._nommer(y) + self._cote(siennes[0]),
                                 a.couleur if propre else ENCRE,
                                 a.trait,
                                 a.ligne,
@@ -657,7 +701,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 if self._separe(graphe):  # le trait et les points sont sur la ligne du capteur
                     a.trait, a.ligne, a.symbole = None, True, ""
                 lignes[cle] = Entree(
-                    f"{nom} · {capteur}{self._cote(c)}" if capteur else nom,
+                    f"{nom} · {self._nommer(capteur)}{self._cote(c)}" if capteur else nom,
                     a.couleur,
                     a.trait,
                     a.ligne,
@@ -680,8 +724,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         for section in sorted(sections, key=ordre.index):
             siennes = [e for cle, e in lignes.items() if cle[0] == section]
             if section and not section.startswith(SEUL):
-                n = self._numeros_groupes.get(section)
-                teinte = gris(1) if n is None else nuance(n, len(self._numeros_groupes), 0)
+                teinte = self.couleur_groupe(section)
                 entrees.append(Entree(section, teinte, titre=True, courbes=sections[section]))
             entrees += sorted(
                 siennes,
@@ -854,7 +897,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         groupe = (self._groupes or {}).get(c.fichier, SEUL)
         groupe = "" if groupe.startswith(SEUL) else f"  ({groupe})"
         texte = pg.TextItem(
-            f"{c.fichier}{groupe}\n{c.capteur} = {y:.6g}\n{self._titre_x(nom_x)} = {x:.6g}",
+            f"{c.fichier}{groupe}\n{self._nommer(c.capteur)} = {y:.6g}\n{self._titre_x(nom_x)} = {x:.6g}",
             color=ENCRE, fill=pg.mkBrush(255, 255, 255, 235), border=pg.mkPen("#c8c8c8"),
             anchor=(1.05 if x > (x0 + x1) / 2 else -0.05, -0.1 if y > (y0 + y1) / 2 else 1.1),
         )  # fmt: skip

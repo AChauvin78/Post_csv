@@ -27,6 +27,8 @@ Les fichiers `H0.csv`, `H1.csv`, etc., placés dans le même dossier, donnent le
 
 ## Utilisation
 
+Deux onglets en haut de la fenêtre : **Courbes**, pour tracer les mesures, et **Histogramme**, pour comparer leurs valeurs clés. Les fichiers cochés, les groupes, la mise en rouge et les limites de temps sont communs aux deux.
+
 ### Au quotidien
 
 1. Choisir une **configuration** : c'est une liste de graphes, avec ses limites de temps.
@@ -75,6 +77,32 @@ Choisir l'axe X (le temps ou un capteur), les capteurs en Y et l'affichage : un 
 
 L'enregistrer est facultatif : « Ajouter » le met dans une configuration existante ou dans une nouvelle. Pour changer un graphe existant, double-cliquer dessus ou utiliser « Modifier… ».
 
+### Comparer les valeurs clés : onglet « Histogramme »
+
+Cocher les capteurs à gauche, et choisir la valeur : moyenne, écart-type, minimum, maximum ou étendue (maximum - minimum). Chaque capteur a sa propre échelle, donc une pression et une température se comparent côte à côte. Les couleurs sont celles des courbes. Passer la souris sur une barre donne toutes ses valeurs.
+
+- **Une barre par essai** : chaque fichier coché, rangé par groupe si on en compare.
+- **Une barre par groupe** : pour comparer des machines ou des campagnes. Ce sont les groupes choisis dans « Comparer… », sinon tous ceux qui contiennent des fichiers cochés, et seuls les fichiers cochés comptent. Des points montrent la valeur de chaque essai. La moyenne d'un groupe est la moyenne des moyennes de ses essais : un essai long ne pèse pas plus qu'un court. Son écart-type est la moyenne de ceux des essais. Le minimum et le maximum sont ceux de tout le groupe.
+- **Écart-type** : ajoute aux moyennes un trait de ± 1 écart-type, celui des mesures de l'essai, ou celui entre les moyennes des essais pour un groupe.
+- **Échelle depuis zéro** : à décocher pour voir de petits écarts entre de grandes valeurs, par exemple des températures vers 300 K.
+- **Tableau** : toutes les valeurs en chiffres. Cliquer sur un titre pour trier. « Copier » les met dans le presse-papiers, à coller dans Excel.
+- **Exporter > Les valeurs vers Excel…** : un classeur avec toutes les valeurs, une feuille par valeur clé (essais en lignes, capteurs en colonnes) et le rappel de la période.
+
+Le calcul porte toujours sur les mesures brutes entre les limites de temps, même si les courbes sont lissées. L'écart-type est celui d'ECARTYPE.STANDARD dans Excel.
+
+### Lisser une mesure bruitée
+
+« Lissage… », sous la légende des courbes : choisir une durée et les capteurs. Chaque mesure est remplacée par la moyenne des mesures voisines sur cette durée (moyenne glissante centrée, qui ne décale pas la courbe dans le temps, mais arrondit les pics plus courts que la durée). Les CSV ne changent pas. Le nom du capteur indique « lissé 0.5 s » sur le graphe et dans les images. Le réglage est retenu pour ce dossier sur ce PC.
+
+### Capteurs calculés
+
+« Capteurs calculés… », sous les listes de capteurs, crée un capteur à partir des autres. Double-cliquer sur un capteur l'insère entre crochets dans la formule :
+
+- écart de pression : `[Pression sortie (bar)] - [Pression entrée (bar)]`
+- conversion : `[Température (°C)] + 273,15`
+
+Opérations : `+ - * / ^` et parenthèses. Fonctions : `racine`, `abs`, `exp`, `ln`, `log10`, `sin`, `cos`, `tan` (en radians), `min` et `max` (deux valeurs séparées par « ; »), et la constante `pi`. Le calcul se fait instant par instant, sur les mesures brutes. Un capteur calculé s'utilise ensuite comme les autres, y compris dans une autre formule. Il n'existe que dans les fichiers qui ont tous les capteurs nécessaires. Enregistrer sous un autre nom en crée un deuxième. Les formules sont dans `post_csv_capteurs_calcules.json`, dans le dossier des CSV.
+
 ### Copier et exporter
 
 - **Copier** : met l'image affichée dans le presse-papiers, à coller dans PowerPoint ou Word. Avec Ctrl + C, seul le graphe sous la souris est copié.
@@ -114,7 +142,11 @@ Pour tester avec beaucoup de données (40 essais, 50 capteurs, environ 70 Mo) : 
 | `post_csv/donnees_format.py` | Détection de l'encodage et du séparateur |
 | `post_csv/reperes.py` | Temps d'intérêt et limites de temps |
 | `post_csv/configurations.py` | Enregistrement des configurations et des groupes de fichiers |
+| `post_csv/calculs.py` | Valeurs clés, lissage et formules |
 | `post_csv/graphes.py` | Tracé des courbes |
+| `post_csv/histogramme.py` | Barres, tableau et export Excel |
+| `post_csv/capteurs.py` | Fenêtres « Capteurs calculés » et « Lissage » |
+| `post_csv/widgets.py` | Éléments d'interface communs |
 | `post_csv/fenetre.py` | Fenêtre et boutons |
 | `post_csv/edition.py` | Réglage à la main de certaines courbes |
 | `post_csv/legende.py` | Légende à côté des graphes |
