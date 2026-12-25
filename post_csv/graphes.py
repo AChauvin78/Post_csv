@@ -17,7 +17,8 @@ pg.setConfigOptions(background=FOND, foreground=ENCRE_CLAIRE, antialias=True)
 
 RAYON_SURVOL = 25  # pixels
 HAUTEUR_MIN = 190  # pixels par graphe
-SEUIL_TRAIT_FIN = 20_000  # points : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
+LIGNES_LEGENDE = 18  # au-delà, la légende passe sur plusieurs colonnes
+SEUIL_TRAIT_FIN = 20_000  # points par cadre : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
 
 
 class NuagePoints(pg.PlotCurveItem):
@@ -172,10 +173,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 cadre.setTitle(html.escape(" · ".join(titres)), color=ENCRE, size="10pt")
 
             legende = cadre.addLegend(
-                offset=(-10, 10), brush=(255, 255, 255, 140), labelTextColor=ENCRE
+                offset=(-10, 10),
+                brush=(255, 255, 255, 140),
+                labelTextColor=ENCRE,
+                colCount=(len(courbes) - 1) // LIGNES_LEGENDE + 1,
             )
+            epaisseur = 1 if sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN else 2
             for c in courbes:
-                self._ajouter_courbe(cadre, c, graphe, nb)
+                self._ajouter_courbe(cadre, c, graphe, nb, epaisseur)
             # Une seule courbe : son nom reste affiché, sauf si le titre et l'axe suffisent.
             legende.setVisible(len(courbes) > 1 or not par_fichier)
 
@@ -220,7 +225,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return fichier  # le capteur est déjà le titre de l'axe Y
         return f"{fichier} · {c.capteur}"
 
-    def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int) -> None:
+    def _ajouter_courbe(
+        self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int, epaisseur: int
+    ) -> None:
         couleur, trait = self._style(c, graphe, nb)
         nom = html.escape(self._nom(c, graphe))
         if graphe.points:
@@ -228,7 +235,6 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             cadre.addItem(c.element)
             cadre.legend.addItem(LegendePoint(c.element), nom)
             return
-        epaisseur = 1 if len(c.x) > SEUIL_TRAIT_FIN else 2
         stylo = pg.mkPen(couleur, width=epaisseur, style=trait)
         c.element = cadre.plot(c.x, c.y, name=nom, connect="finite", pen=stylo)
         if c.x_croissant:

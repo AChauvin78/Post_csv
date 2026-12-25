@@ -299,3 +299,29 @@ def test_groupes_illisibles_ne_sont_pas_ecrases(fenetre, monkeypatch):
     cocher(f.liste_fichiers, "a.csv")
     assert not f.bouton_groupe.isEnabled()
     assert chemin.read_text() == "{abime"
+
+
+def test_un_graphe_par_capteur(fenetre, monkeypatch):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.creer_config("A")
+    composer(f, "Q", "P", "Q")  # graphe non temporel qui occupe déjà le nom « Q »
+    f.enregistrer_graphe()
+
+    proposes = []
+
+    def accepter(dialogue):
+        proposes.append(dialogue.liste.coches())
+        return True
+
+    monkeypatch.setattr("post_csv.fenetre.ChoixCapteurs.exec", accepter)
+    f.bouton_par_capteur.click()
+    assert proposes == [["P", "Q"]]  # R n'existe pas dans a.csv
+    assert [(g.nom, g.x, g.y) for g in f._config().graphes] == [
+        ("Q", "P", ["Q"]), ("P", TEMPS, ["P"]), ("Q (2)", TEMPS, ["Q"]),
+    ]  # fmt: skip
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}  # premier nouveau graphe affiché
+
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.bouton_par_capteur.click()
+    assert proposes[-1] == ["R"]  # seulement ce qui manque

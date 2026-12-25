@@ -52,6 +52,10 @@ Une configuration créée ou enregistrée pendant qu'un groupe est choisi reste 
 
 Cocher d'autres fichiers ou changer les limites ne modifie pas la configuration, sauf en cliquant sur « Enregistrer ». « Garder ces fichiers en changeant de configuration » permet d'appliquer les graphes d'une autre configuration aux fichiers déjà cochés.
 
+### Créer les graphes simples d'un coup
+
+« Créer un graphe par capteur… » ajoute à la configuration un graphe en fonction du temps pour chaque capteur des fichiers cochés, avec ces fichiers superposés. Tous les capteurs sont cochés au départ : décocher ceux qui ne servent pas, au besoin avec le filtre. Les capteurs qui ont déjà leur graphe ne sont pas proposés, donc on peut recommencer après l'arrivée de nouveaux capteurs.
+
 ### Ajouter un graphe : onglet « Composer un graphe »
 
 Choisir l'axe X (le temps ou un capteur), les capteurs en Y et l'affichage : un graphe par capteur, un graphe par fichier, ou tout sur un seul graphe. L'aperçu suit chaque clic. « Ajouter à la configuration » enregistre aussitôt le graphe.
