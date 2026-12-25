@@ -1,5 +1,5 @@
 {
-  "Pompe neuve, essai complet": {
+  "Essai complet": {
     "graphes": [
       {
         "nom": "Débit et pression de sortie",
@@ -48,11 +48,6 @@
         "disposition": "superpose",
         "points": true
       }
-    ],
-    "fichiers": [
-      "pompe_neuve_2000rpm.csv",
-      "pompe_neuve_2500rpm.csv",
-      "pompe_neuve_3000rpm.csv"
     ],
     "debut": {
       "repere": "",
@@ -63,7 +58,7 @@
       "decalage": 0.0
     }
   },
-  "Neuve contre usée, fermeture de vanne": {
+  "Fermeture de vanne": {
     "graphes": [
       {
         "nom": "Débit et pression de sortie",
@@ -112,10 +107,6 @@
         "disposition": "superpose",
         "points": true
       }
-    ],
-    "fichiers": [
-      "pompe_neuve_3000rpm.csv",
-      "pompe_usee_3000rpm.csv"
     ],
     "debut": {
       "repere": "H1",

@@ -1,9 +1,13 @@
 """Pilote la vraie fenêtre, sans l'afficher à l'écran."""
 
+import json
+
 import pytest
 
 import post_csv  # noqa: F401  (à importer avant PySide6)
 from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtGui import QClipboard, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE
@@ -142,18 +146,13 @@ def test_configurations(fenetre):
     f.creer_config("B")
     assert f.liste_graphes.count() == 0
     f.choix_config.setCurrentText("A")
-    assert f.liste_fichiers.coches() == ["a.csv"]
-    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}  # premier graphe affiché d'office
-    f.choix_config.setCurrentText("B")
-    f.garder_fichiers.setChecked(True)
-    f.choix_config.setCurrentText("A")
-    assert f.liste_fichiers.coches() == ["b.csv"]
+    assert f.liste_fichiers.coches() == ["b.csv"]  # une configuration ne touche pas aux fichiers
+    assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}  # premier graphe affiché d'office
 
-    # À la réouverture du dossier, la dernière configuration revient.
-    f.garder_fichiers.setChecked(False)
+    # À la réouverture du dossier, la dernière configuration et les derniers fichiers reviennent.
     f.ouvrir_dossier(f.dossier.dossier)
     assert f.choix_config.currentText() == "A"
-    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}
+    assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}
 
 
 def test_limites_temporelles(fenetre):
@@ -218,14 +217,14 @@ def test_defiler_les_graphes(fenetre):
     f.bouton_precedent.click()
     assert affiches() == ["Q"]
     choisir_graphes(f, "P", "Q")  # depuis plusieurs graphes : celui qui suit le dernier
-    assert f.position.text() == "2 graphes affichés"
+    assert f.position.text() == "2 graphes"
     f.bouton_suivant.click()
     assert affiches() == ["R"]
     f.liste_graphes.clearSelection()
     f.bouton_suivant.click()
     assert affiches() == ["P"]
     f.onglets.setCurrentIndex(1)
-    assert f.navigation.isHidden()
+    assert f.bouton_suivant.isHidden()
 
 
 def test_dupliquer_pour_une_autre_machine(fenetre, monkeypatch):
@@ -244,7 +243,6 @@ def test_dupliquer_pour_une_autre_machine(fenetre, monkeypatch):
 
     f.ouvrir_dossier(f.dossier.dossier)  # relu depuis le disque
     a, b = f.configurations["Machine A"], f.configurations["Machine B"]
-    assert (a.fichiers, b.fichiers) == (["a.csv"], ["b.csv"])
     assert a.graphes == b.graphes and len(a.graphes) == 1
 
 
@@ -275,7 +273,7 @@ def test_groupes_de_fichiers(fenetre, monkeypatch):
     choisir_groupe("Machine 2")
     assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}  # même graphe, autres fichiers
 
-    # Le groupe mis à jour est suivi par la configuration, aussi après réouverture.
+    # Mise à jour du groupe, relue après réouverture.
     choisir_groupe("Machine 1")
     cocher(f.liste_fichiers, "a.csv", "b.csv")
     saisir("Machine 1")
@@ -283,7 +281,7 @@ def test_groupes_de_fichiers(fenetre, monkeypatch):
     assert f.liste_fichiers.coches() == ["a.csv", "b.csv"]
     assert f.choix_groupe.currentText() == "Machine 1"
 
-    # Supprimer le groupe ne change pas les fichiers de la configuration.
+    # Supprimer le groupe ne décoche pas les fichiers.
     f.bouton_supprimer_groupe.click()
     f.ouvrir_dossier(f.dossier.dossier)
     assert f.groupes.noms == ["Machine 2"]
@@ -408,3 +406,126 @@ def test_csv_incomplets_sans_plantage(fenetre):
         f.disposition_graphes.setCurrentIndex(i)
         f.grab()
         assert sum(len(v) for v in courbes(f).values()) == 4  # a/P, a/Q, b/P, b/R
+
+
+def test_anciennes_configurations_avec_fichiers(fenetre, monkeypatch):
+    f = fenetre
+    d = f.dossier.dossier
+    messages = []
+    monkeypatch.setattr(
+        "post_csv.fenetre.QMessageBox.information", lambda *a: messages.append(a[2])
+    )
+
+    def ancienne(fichiers, groupe=""):
+        limite = {"repere": "", "decalage": 0.0}
+        graphes = [{"nom": "P", "x": TEMPS, "y": ["P"], "disposition": "par_capteur", "points": False}]
+        return {"graphes": graphes, "fichiers": fichiers, "debut": limite, "fin": limite, "groupe": groupe}
+
+    (d / "post_csv_groupes.json").write_text(json.dumps({"M1": ["a.csv"], "Deux": ["b.csv"]}))
+    contenu = {
+        "Un": ancienne(["a.csv"]),  # même liste que M1 : pas de doublon
+        "Deux": ancienne(["a.csv", "b.csv"]),  # nom déjà pris par une autre liste
+        "Trois": ancienne(["disparu.csv"], "M1"),  # suivait M1
+        "Quatre": ancienne([]),
+    }
+    (d / "post_csv_configurations.json").write_text(json.dumps(contenu))
+    f.ouvrir_dossier(d)
+    assert {n: f.groupes[n] for n in f.groupes.noms} == {
+        "M1": ["a.csv"], "Deux": ["b.csv"], "Deux (2)": ["a.csv", "b.csv"],
+    }  # fmt: skip
+    assert len(messages) == 1 and "Deux (2)" in messages[0]
+    assert f.configurations.noms == ["Deux", "Quatre", "Trois", "Un"]
+    assert "fichiers" not in (d / "post_csv_configurations.json").read_text()
+    f.ouvrir_dossier(d)
+    assert len(messages) == 1  # une seule fois
+
+
+def test_anciennes_listes_gardees_si_groupes_illisibles(fenetre, monkeypatch):
+    f = fenetre
+    d = f.dossier.dossier
+    monkeypatch.setattr("post_csv.fenetre.QMessageBox.warning", lambda *_: None)
+    limite = {"repere": "", "decalage": 0.0}
+    c = {"graphes": [], "fichiers": ["a.csv"], "debut": limite, "fin": limite}
+    (d / "post_csv_configurations.json").write_text(json.dumps({"A": c}))
+    (d / "post_csv_groupes.json").write_text("{abime")
+    f.ouvrir_dossier(d)
+    f.creer_config("B")
+    assert json.loads((d / "post_csv_configurations.json").read_text())["A"]["fichiers"] == ["a.csv"]
+
+
+def test_ajouter_a_une_autre_configuration(fenetre, monkeypatch):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    composer(f, "", TEMPS, "P")
+    assert courbes(f) == {"P": [([0, 1, 2], [1, 2, 3])]}  # tracé sans aucune configuration
+    f.creer_config("A")
+    f.creer_config("B")
+    assert f.destination.currentText() == "B"
+    f.destination.setCurrentText("A")
+    f.enregistrer_graphe()
+    assert f.choix_config.currentText() == "A"
+    assert ([g.nom for g in f._config().graphes], f.configurations["B"].graphes) == (["P"], [])
+    composer(f, "", TEMPS, "Q")
+    f.destination.setCurrentIndex(f.destination.count() - 1)
+    monkeypatch.setattr("post_csv.fenetre.QInputDialog.getText", lambda *_: ("C", True))
+    f.enregistrer_graphe()
+    assert [g.nom for g in f.configurations["C"].graphes] == ["Q"]
+
+
+def test_exporter_toute_la_configuration(fenetre, tmp_path):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.enregistrer_groupe("M1")
+    f.creer_config("Vitesse m/s")
+    f.ajouter_serie(["P", "R"])
+    f.ajouter_serie(["P"], "Q", True)
+    dossier, nb, sans_donnees = f.exporter_config(tmp_path / "export")
+    assert (dossier.name, nb, sans_donnees) == ("Vitesse m-s - M1", 2, ["R"])
+    assert sorted(p.name for p in dossier.iterdir()) == ["1 - P.png", "3 - P - Q.png"]
+    image = QImage(str(dossier / "1 - P.png"))
+    assert (image.width(), image.height()) == (2560, 1440)
+    assert f.exporter_config(tmp_path / "export")[0].name == "Vitesse m-s - M1 (2)"
+
+
+def test_copier(fenetre, monkeypatch):
+    f = fenetre
+    copies = []
+    monkeypatch.setattr(QClipboard, "setImage", lambda _, image: copies.append(image))
+    f.copier()
+    assert copies == []  # rien d'affiché
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv")
+    f.creer_config("A")
+    f.ajouter_serie(["P", "Q"])
+    choisir_graphes(f, "P", "Q")
+    QApplication.processEvents()
+    f.bouton_copier.click()
+    f.copier("Q")
+    tout, un = copies
+    assert tout.width() == 2 * f.graphes.width()
+    assert un.height() < 0.6 * tout.height()
+
+
+def test_colonnes_sur_ecran_large(fenetre):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.creer_config("A")
+    f.ajouter_serie(["P", "Q", "R"])
+    f.ajouter_serie(["P"], "Q")
+    choisir_graphes(f, *(g.nom for g in f._config().graphes))
+
+    def colonnes(largeur, hauteur):
+        f.resize(largeur, hauteur)
+        QTest.qWait(200)
+        return len({round(c.sceneBoundingRect().x()) for c in f.graphes._cadres.values()})
+
+    assert colonnes(1300, 700) == 1
+    cadre(f).setXRange(0.5, 1.5, padding=0)
+    assert colonnes(3440, 1000) == 2  # 2 x 2 suffit pour une hauteur confortable
+    assert cadre(f).vb.viewRange()[0] == pytest.approx([0.5, 1.5])
+    choisir_graphes(f, "P")
+    QTest.qWait(200)
+    assert colonnes(3440, 1000) == 1
+    f.resize(1, 1)
+    assert f.height() <= 500  # tient sur un petit écran agrandi

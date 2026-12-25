@@ -1,4 +1,6 @@
-"""Configurations (graphes, fichiers, limites de temps) et groupes de fichiers enregistrés.
+"""Configurations (graphes et limites de temps) et groupes de fichiers enregistrés.
+
+Les deux sont indépendants : tout groupe peut être tracé avec toute configuration.
 
 Ils sont stockés en JSON dans le dossier de travail, et suivent donc les données
 si le dossier est copié ou partagé.
@@ -6,7 +8,7 @@ si le dossier est copié ou partagé.
 
 import json
 import os
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .donnees import TEMPS
@@ -32,10 +34,8 @@ class Graphe:
 @dataclass
 class Configuration:
     graphes: list[Graphe] = field(default_factory=list)
-    fichiers: list[str] = field(default_factory=list)
     debut: Limite = field(default_factory=Limite)
     fin: Limite = field(default_factory=Limite)
-    groupe: str = ""  # groupe de fichiers suivi : s'il existe, il remplace `fichiers`
 
 
 def _ecrire_json(chemin: Path, contenu: dict) -> None:
@@ -48,14 +48,11 @@ def _ecrire_json(chemin: Path, contenu: dict) -> None:
 def _depuis_json(nom: str, contenu: dict) -> Configuration:
     if "graphes" not in contenu:
         # Première version de l'outil : une configuration était un seul graphe.
-        fichiers = contenu.pop("fichiers")
-        return Configuration([Graphe(nom, **contenu)], fichiers)
+        return Configuration([Graphe(nom, **{c: v for c, v in contenu.items() if c != "fichiers"})])
     return Configuration(
         graphes=[Graphe(**g) for g in contenu["graphes"]],
-        fichiers=contenu["fichiers"],
         debut=Limite(**contenu["debut"]),
         fin=Limite(**contenu["fin"]),
-        groupe=contenu.get("groupe", ""),
     )
 
 
@@ -63,10 +60,17 @@ class Configurations:
     def __init__(self, dossier: Path):
         self.chemin = Path(dossier) / NOM_FICHIER
         self._toutes: dict[str, Configuration] = {}
+        # Anciennes versions : {configuration: (fichiers, groupe suivi)}. Voir separer_fichiers.
+        self._anciens: dict[str, tuple[list[str], str]] = {}
         if self.chemin.exists():
             try:
                 contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
                 self._toutes = {nom: _depuis_json(nom, c) for nom, c in contenu.items()}
+                self._anciens = {
+                    nom: ([str(f) for f in c["fichiers"]], c.get("groupe", ""))
+                    for nom, c in contenu.items()
+                    if c.get("fichiers")
+                }
             except (AttributeError, KeyError, TypeError, ValueError) as e:
                 raise ValueError(f"{self.chemin.name} est illisible : {e}") from e
 
@@ -87,16 +91,36 @@ class Configurations:
         self._ecrire({n: c for n, c in self._toutes.items() if n != nom})
 
     def _ecrire(self, toutes: dict[str, Configuration]) -> None:
-        _ecrire_json(self.chemin, {nom: asdict(c) for nom, c in toutes.items()})
+        contenu = {nom: asdict(c) for nom, c in toutes.items()}
+        for nom, (fichiers, groupe) in self._anciens.items():
+            if nom in contenu:
+                contenu[nom] |= {"fichiers": fichiers, "groupe": groupe}
+        _ecrire_json(self.chemin, contenu)
         self._toutes = toutes
 
-    def detacher_groupe(self, groupe: str, fichiers: list[str]) -> None:
-        """Avant de supprimer un groupe : ses configurations gardent leurs fichiers."""
-        if any(c.groupe == groupe for c in self._toutes.values()):
-            self._ecrire({
-                nom: replace(c, fichiers=fichiers, groupe="") if c.groupe == groupe else c
-                for nom, c in self._toutes.items()
-            })
+    def separer_fichiers(self, groupes: "Groupes") -> list[str]:
+        """Transforme les listes de fichiers des anciennes configurations en groupes.
+
+        Renvoie les noms des groupes créés. Rien n'est perdu si une écriture échoue.
+        """
+        crees = []
+        for nom, (fichiers, groupe) in self._anciens.items():
+            deja = any(set(groupes[g]) == set(fichiers) for g in groupes.noms)
+            if groupe in groupes or deja:
+                continue
+            libre, n = nom, 2
+            while libre in groupes:
+                libre, n = f"{nom} ({n})", n + 1
+            groupes.enregistrer(libre, fichiers)
+            crees.append(libre)
+        if self._anciens:
+            anciens, self._anciens = self._anciens, {}
+            try:
+                self._ecrire(self._toutes)
+            except OSError:
+                self._anciens = anciens
+                raise
+        return crees
 
 
 class Groupes:

@@ -1,12 +1,14 @@
 """Fenêtre principale : choix à gauche, graphes à droite."""
 
+import json
+import re
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -25,7 +27,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -49,7 +53,14 @@ from .reperes import EXTREMITE, FIXE, Limite, instant
 
 PERIODE_AUTO_MS = 2000
 CONFIG_AUTO = "Tous les capteurs selon le temps"  # toujours proposée, jamais enregistrée
+NOUVELLE_CONFIG = "Nouvelle configuration…"
+TAILLE_EXPORT = (1280, 720)  # format 16/9 d'une diapositive
 SANS_DONNEES = Qt.ItemDataRole.UserRole  # graphe sans capteur dans les fichiers cochés
+
+
+def nom_de_fichier(texte: str) -> str:
+    """Retire les caractères interdits par Windows : « m3/h » devient « m3-h »."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texte)[:100].strip(" .") or "sans nom"
 
 
 def choix_axe_x() -> QComboBox:
@@ -161,6 +172,20 @@ class ListeACocher(QWidget):
                 e.setCheckState(etat)
         self.liste.blockSignals(False)
         self.modifiee.emit()
+
+
+class ZoneDefilante(QScrollArea):
+    """Zone de défilement qui signale ses changements de taille."""
+
+    redimensionnee = Signal()
+
+    def __init__(self):
+        super().__init__(widgetResizable=True)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+
+    def resizeEvent(self, evenement) -> None:
+        super().resizeEvent(evenement)
+        self.redimensionnee.emit()
 
 
 class ChoixLimite(QWidget):
@@ -280,9 +305,10 @@ class FenetrePrincipale(QMainWindow):
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
-        self.resize(1400, 850)
+        ecran = QApplication.primaryScreen().availableSize()
+        self.resize(min(1400, ecran.width() * 9 // 10), min(850, ecran.height() * 9 // 10))
 
-        separateur = QSplitter()
+        self.separateur = separateur = QSplitter()
         separateur.addWidget(self._creer_panneau_selection())
         separateur.addWidget(self._creer_panneau_graphes())
         separateur.setStretchFactor(1, 1)
@@ -300,6 +326,11 @@ class FenetrePrincipale(QMainWindow):
 
         if geometrie := reglages.value("geometrie"):
             self.restoreGeometry(geometrie)
+        if largeurs := reglages.value("separateur"):
+            separateur.restoreState(largeurs)
+        self._attente = QTimer(self, singleShot=True, interval=100)
+        self._attente.timeout.connect(self._redisposer)
+        self.defilement.redimensionnee.connect(self._attente.start)
         if dossier:
             self.ouvrir_dossier(dossier)
         else:
@@ -323,7 +354,6 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_groupe.clicked.connect(self._demander_groupe)
         self.bouton_supprimer_groupe = QPushButton("Supprimer le groupe")
         self.bouton_supprimer_groupe.clicked.connect(self._supprimer_groupe)
-        self.garder_fichiers = QCheckBox("Garder ces fichiers en changeant de configuration")
 
         self.onglets = QTabWidget()
         self.onglets.addTab(self._creer_onglet_configuration(), "Configuration")
@@ -335,7 +365,6 @@ class FenetrePrincipale(QMainWindow):
             self.choix_groupe,
             self.liste_fichiers,
             ligne(self.bouton_groupe, self.bouton_supprimer_groupe),
-            self.garder_fichiers,
         )
         fichiers.layout().setContentsMargins(0, 4, 0, 0)
 
@@ -351,7 +380,12 @@ class FenetrePrincipale(QMainWindow):
         disposition.addWidget(choisir)
         disposition.addWidget(self.etiquette_dossier)
         disposition.addWidget(sections, 1)
-        return panneau
+        # Sur un écran trop bas, le panneau défile au lieu d'agrandir la fenêtre.
+        defilant = ZoneDefilante()
+        defilant.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        defilant.setMinimumWidth(panneau.minimumWidth() + defilant.verticalScrollBar().sizeHint().width())
+        defilant.setWidget(panneau)
+        return defilant
 
     def _creer_onglet_configuration(self) -> QWidget:
         self.choix_config = QComboBox(placeholderText="Aucune configuration")
@@ -360,14 +394,14 @@ class FenetrePrincipale(QMainWindow):
         nouvelle.clicked.connect(lambda: self._demander_nouvelle_config())
         self.bouton_dupliquer = QPushButton("Dupliquer…")
         self.bouton_dupliquer.setToolTip(
-            "Nouvelle configuration avec les mêmes graphes et les fichiers actuellement cochés"
+            "Nouvelle configuration avec les mêmes graphes"
         )
         self.bouton_dupliquer.clicked.connect(
             lambda: self._demander_nouvelle_config(self._config().graphes)
         )
-        self.bouton_memoriser = QPushButton("Enregistrer")
+        self.bouton_memoriser = QPushButton("Enregistrer les limites")
         self.bouton_memoriser.setToolTip(
-            "Mémoriser les fichiers cochés et les limites de temps dans cette configuration"
+            "Retrouver les limites de temps actuelles en choisissant cette configuration"
         )
         self.bouton_memoriser.clicked.connect(self.memoriser_config)
         self.bouton_supprimer_config = QPushButton("Supprimer")
@@ -422,13 +456,25 @@ class FenetrePrincipale(QMainWindow):
         affichage.setStretch(0, 1)
 
         self.nom_graphe = QLineEdit()
-        self.bouton_ajouter = QPushButton("Ajouter à la configuration")
+        self.destination = QComboBox(toolTip="Configuration qui recevra le graphe")
+        self.bouton_ajouter = QPushButton("Ajouter")
         self.bouton_ajouter.clicked.connect(lambda: self.enregistrer_graphe())
         self.bouton_remplacer = QPushButton("Enregistrer la modification")
         self.bouton_remplacer.clicked.connect(lambda: self.enregistrer_graphe(remplacer=True))
 
+        aide = QLabel("Le graphe s'affiche directement. L'ajouter à une configuration est facultatif.")
+        aide.setWordWrap(True)
+        aide.setStyleSheet("color: #666666;")
+        ajout = ligne(QLabel("Ajouter à"), self.destination, self.bouton_ajouter)
+        ajout.setStretch(1, 1)
+        self.destination.setMinimumContentsLength(8)
+        self.destination.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+
         return colonne(
             QWidget(),
+            aide,
             QLabel("Axe X"),
             self.axe_x,
             QLabel("Axe Y"),
@@ -437,7 +483,7 @@ class FenetrePrincipale(QMainWindow):
             QLabel("Nom du graphe"),
             self.nom_graphe,
             self.bouton_remplacer,
-            self.bouton_ajouter,
+            ajout,
         )
 
     def _creer_panneau_graphes(self) -> QWidget:
@@ -448,9 +494,7 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_suivant.setShortcut(QKeySequence("Alt+Right"))
         self.bouton_suivant.clicked.connect(lambda: self._defiler(1))
         self.position = QLabel()
-        self.navigation = QWidget()
-        self.navigation.setLayout(ligne(self.bouton_precedent, self.bouton_suivant, self.position))
-        self.navigation.layout().setContentsMargins(0, 0, 0, 0)
+        self.navigation = (self.bouton_precedent, self.bouton_suivant, self.position)
 
         self.debut = ChoixLimite("Afficher de", "Début du fichier")
         self.fin = ChoixLimite("à", "Fin du fichier")
@@ -462,22 +506,35 @@ class FenetrePrincipale(QMainWindow):
         actualiser.clicked.connect(self.actualiser)
         self.auto = QCheckBox("Auto", toolTip="Actualiser dès qu'un CSV du dossier change")
         vue = QPushButton("Vue complète", toolTip="Annuler le zoom")
-        exporter = QPushButton("Exporter en PNG…")
-        exporter.clicked.connect(self._exporter)
+        self.bouton_copier = QPushButton("Copier")
+        self.bouton_copier.setToolTip(
+            "Copier l'image affichée, à coller dans PowerPoint. "
+            "Ctrl + C copie seulement le graphe sous la souris."
+        )
+        self.bouton_copier.clicked.connect(lambda: self.copier())
+        QShortcut(QKeySequence("Ctrl+C"), self).activated.connect(
+            lambda: self.copier(self.graphes.graphe_sous_souris())
+        )
+        self.bouton_exporter = QPushButton("Exporter")
+        menu = QMenu(self.bouton_exporter)
+        self.action_exporter_config = menu.addAction("Tous les graphes de la configuration…")
+        self.action_exporter_config.triggered.connect(lambda: self._exporter_config())
+        self.action_exporter = menu.addAction("L'image affichée…")
+        self.action_exporter.triggered.connect(lambda: self._exporter())
+        self.bouton_exporter.setMenu(menu)
 
         self.graphes = ZoneGraphes()
         vue.clicked.connect(self.graphes.vue_complete)
-        self.defilement = QScrollArea(widgetResizable=True)
-        self.defilement.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.defilement = ZoneDefilante()
         self.defilement.setWidget(self.graphes)
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setStyleSheet("color: #666666; font-size: 14pt; background: white;")
 
         limites = ligne(self.debut, self.fin)
         limites.addStretch()
-        actions = ligne(self.navigation)
+        actions = ligne(*self.navigation)
         actions.addStretch()
-        for w in (self.auto, actualiser, vue, exporter):
+        for w in (self.auto, actualiser, vue, self.bouton_copier, self.bouton_exporter):
             actions.addWidget(w)
 
         panneau = QWidget()
@@ -513,13 +570,14 @@ class FenetrePrincipale(QMainWindow):
         except (OSError, ValueError) as e:
             self.groupes = None
             QMessageBox.warning(self, "Groupes de fichiers indisponibles", str(e))
+        crees = self._separer_fichiers()
         self._dernier_groupe = ""
         self._remplir_groupes()
         self.reglages.setValue("dossier", str(chemin))
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
 
-        self.liste_fichiers.remplir(dossier.fichiers, [])
+        self.liste_fichiers.remplir(dossier.fichiers, self._derniers_fichiers())
         self.debut.proposer(dossier.reperes)
         self.fin.proposer(dossier.reperes)
         self.debut.definir(Limite())
@@ -529,6 +587,31 @@ class FenetrePrincipale(QMainWindow):
         self._remplir_configs(self.reglages.value("configuration", ""))
         self.onglets.setCurrentIndex(0)
         self._charger_config()
+        if crees:
+            QMessageBox.information(
+                self,
+                "Configurations et fichiers séparés",
+                "Une configuration ne contient plus que des graphes. Les listes de fichiers "
+                "enregistrées avec elles sont maintenant des groupes de fichiers :\n"
+                + "\n".join(crees),
+            )
+
+    def _separer_fichiers(self) -> list[str]:
+        if self.configurations is None or self.groupes is None:
+            return []
+        try:
+            return self.configurations.separer_fichiers(self.groupes)
+        except OSError as e:
+            QMessageBox.warning(self, "Enregistrement impossible", str(e))
+            return []
+
+    def _derniers_fichiers(self) -> list[str]:
+        """Fichiers cochés à la fermeture, si c'était dans ce dossier."""
+        try:
+            dossier, fichiers = json.loads(self.reglages.value("fichiers", ""))
+        except (TypeError, ValueError):
+            return []
+        return fichiers if dossier == str(self.dossier.dossier) else []
 
     def actualiser(self) -> None:
         """Relit les CSV du disque en gardant la sélection et le zoom."""
@@ -566,38 +649,52 @@ class FenetrePrincipale(QMainWindow):
         lignes = sorted(i.row() for i in self.liste_graphes.selectedIndexes())
         return [config.graphes[i] for i in lignes] if config else []
 
+    def _redisposer(self) -> None:
+        if self.defilement.isVisible() and self.graphes.a_redisposer():
+            self._tracer()
+
+    def _lire_donnees(self, graphes: list[Graphe], fichiers: list[str]):
+        """Données utiles aux graphes, entre les limites, et fichiers sans ces limites."""
+        donnees, sans_repere = {f: {} for f in fichiers}, []
+        utiles = {c for g in graphes for c in (g.x, *g.y)}
+        for f in fichiers:
+            t0 = instant(self.debut.valeur(), f, self.dossier.reperes, -np.inf)
+            t1 = instant(self.fin.valeur(), f, self.dossier.reperes, np.inf)
+            if t0 is None or t1 is None:
+                sans_repere.append(f)
+                continue
+            colonnes = self.dossier.charger(f)
+            if colonnes:
+                garder = (colonnes[TEMPS] >= t0) & (colonnes[TEMPS] <= t1)
+                donnees[f] = {c: v[garder] for c, v in colonnes.items() if c in utiles}
+        return donnees, sans_repere
+
     def _tracer(self) -> None:
         graphes = self._graphes_a_tracer()
         fichiers = self.liste_fichiers.coches()
-        debut, fin = self.debut.valeur(), self.fin.valeur()
         donnees, sans_repere = {}, []
+        if self.dossier:
+            self.reglages.setValue("fichiers", json.dumps([str(self.dossier.dossier), fichiers]))
         if self.dossier and fichiers:
-            utiles = {c for g in graphes for c in (g.x, *g.y)}
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                for f in fichiers:
-                    t0 = instant(debut, f, self.dossier.reperes, -np.inf)
-                    t1 = instant(fin, f, self.dossier.reperes, np.inf)
-                    if t0 is None or t1 is None:
-                        sans_repere.append(f)
-                        continue
-                    colonnes = self.dossier.charger(f)
-                    if colonnes:
-                        garder = (colonnes[TEMPS] >= t0) & (colonnes[TEMPS] <= t1)
-                        colonnes = {c: v[garder] for c, v in colonnes.items() if c in utiles}
-                    donnees[f] = colonnes
+                donnees, sans_repere = self._lire_donnees(graphes, fichiers)
             finally:
                 QApplication.restoreOverrideCursor()
         # Les couleurs dépendent de tous les fichiers cochés, même sans repère.
         manquants = self.graphes.tracer(
-            graphes, fichiers, {f: donnees.get(f, {}) for f in fichiers}, (debut, fin)
+            graphes, fichiers, donnees, (self.debut.valeur(), self.fin.valeur())
         )
         prefixes = tuple(f"{f} / " for f in sans_repere)
         manquants = [m for m in manquants if not m.startswith(prefixes)]
         self._annoter_listes(fichiers)
         self._maj_boutons()
 
+        config = self._config()
         pret = bool(fichiers and graphes) and not self.graphes.vide
+        self.bouton_copier.setEnabled(pret)
+        self.action_exporter.setEnabled(pret)
+        self.action_exporter_config.setEnabled(bool(fichiers and config and config.graphes))
         self.defilement.setVisible(pret)
         self.message_vide.setVisible(not pret)
         self.message_vide.setText(self._consigne(fichiers))
@@ -704,7 +801,8 @@ class FenetrePrincipale(QMainWindow):
             )
 
     def _maj_navigation(self) -> None:
-        self.navigation.setVisible(self.onglets.currentIndex() == 0)
+        for w in self.navigation:
+            w.setVisible(self.onglets.currentIndex() == 0)
         self.bouton_precedent.setEnabled(self._voisin(-1) is not None)
         self.bouton_suivant.setEnabled(self._voisin(1) is not None)
         lignes = [i.row() + 1 for i in self.liste_graphes.selectedIndexes()]
@@ -712,7 +810,7 @@ class FenetrePrincipale(QMainWindow):
         if len(lignes) == 1:
             self.position.setText(f"{lignes[0]} / {nb}")
         else:
-            self.position.setText(f"{len(lignes)} graphes affichés" if lignes else "")
+            self.position.setText(f"{len(lignes)} graphes" if lignes else "")
 
     # ---------------------------------------------------- groupes de fichiers
 
@@ -743,7 +841,13 @@ class FenetrePrincipale(QMainWindow):
         fichiers = self.groupes[self._dernier_groupe]
         self.liste_fichiers.remplir(self.dossier.fichiers, fichiers)
         self._tracer()
-        self._signaler_introuvables("Groupe incomplet", fichiers)
+        introuvables = [f for f in fichiers if f not in self.dossier.fichiers]
+        if introuvables:
+            QMessageBox.warning(
+                self,
+                "Groupe incomplet",
+                "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables),
+            )
 
     def _demander_groupe(self) -> None:
         noms = self.groupes.noms
@@ -761,8 +865,7 @@ class FenetrePrincipale(QMainWindow):
             return
         nb = len(self.liste_fichiers.coches())
         if nom in self.groupes and not self._confirmer(
-            f"Remplacer les fichiers du groupe « {nom} » par les {nb} fichiers cochés ? "
-            "Les configurations qui utilisent ce groupe suivront."
+            f"Remplacer les fichiers du groupe « {nom} » par les {nb} fichiers cochés ?"
         ):
             return
         self.enregistrer_groupe(nom)
@@ -782,13 +885,10 @@ class FenetrePrincipale(QMainWindow):
     def _supprimer_groupe(self) -> None:
         nom = self._groupe_actuel()
         if not self._confirmer(
-            f"Supprimer le groupe « {nom} » ? Les CSV ne sont pas touchés, "
-            "et les configurations gardent leurs fichiers."
+            f"Supprimer le groupe « {nom} » ? Les CSV ne sont pas touchés."
         ):
             return
         try:
-            if self.configurations:
-                self.configurations.detacher_groupe(nom, self.groupes[nom])
             self.groupes.supprimer(nom)
         except OSError as e:
             QMessageBox.warning(self, "Suppression impossible", str(e))
@@ -796,13 +896,6 @@ class FenetrePrincipale(QMainWindow):
         self._dernier_groupe = ""
         self._remplir_groupes()
         self._maj_groupes()
-
-    def _signaler_introuvables(self, titre: str, fichiers: list[str]) -> None:
-        introuvables = [f for f in fichiers if f not in self.dossier.fichiers]
-        if introuvables:
-            QMessageBox.warning(
-                self, titre, "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables)
-            )
 
     # --------------------------------------------------------- configurations
 
@@ -829,6 +922,15 @@ class FenetrePrincipale(QMainWindow):
         index = max(0, self.choix_config.findText(choisie))
         self.choix_config.setCurrentIndex(index if self.choix_config.count() else -1)
         self.choix_config.blockSignals(False)
+        self.destination.clear()
+        self.destination.addItems(noms)
+        self.destination.addItem(NOUVELLE_CONFIG)
+        self._proposer_destination()
+
+    def _proposer_destination(self) -> None:
+        """Par défaut, ajouter à la configuration affichée ; sinon à une nouvelle."""
+        index = self.choix_config.currentIndex() if self._config_enregistree() else -1
+        self.destination.setCurrentIndex(index if index >= 0 else self.destination.count() - 1)
 
     def _remplir_graphes(self, choisis: Iterable[str]) -> None:
         choisis = set(choisis)
@@ -847,19 +949,13 @@ class FenetrePrincipale(QMainWindow):
         config = self._config()
         self._graphe_modifie = None
         self._remplir_graphes([g.nom for g in config.graphes[:1]] if config else [])
-        fichiers = []
+        self._proposer_destination()
         if config:
             self.reglages.setValue("configuration", self.choix_config.currentText())
-        if self._config_enregistree():  # la configuration automatique garde la sélection
+        if self._config_enregistree():  # l'automatique garde les limites en cours
             self.debut.definir(config.debut)
             self.fin.definir(config.fin)
-            if not self.garder_fichiers.isChecked():
-                suivi = self.groupes is not None and config.groupe in self.groupes
-                fichiers = self.groupes[config.groupe] if suivi else config.fichiers
-                self._dernier_groupe = config.groupe if suivi else ""
-                self.liste_fichiers.remplir(self.dossier.fichiers, fichiers)
         self._tracer()
-        self._signaler_introuvables("Configuration incomplète", fichiers)
 
     def _ecrire_config(self, nom: str, config: Configuration) -> bool:
         try:
@@ -884,15 +980,9 @@ class FenetrePrincipale(QMainWindow):
         return self.creer_config(nom, graphes)
 
     def creer_config(self, nom: str, graphes: Iterable[Graphe] = ()) -> bool:
-        """Configuration avec ces graphes, et les fichiers et limites actuels."""
+        """Configuration avec ces graphes et les limites de temps actuelles."""
         affiches = [e.text() for e in self.liste_graphes.selectedItems()]
-        config = Configuration(
-            list(graphes),
-            self.liste_fichiers.coches(),
-            self.debut.valeur(),
-            self.fin.valeur(),
-            self._groupe_actuel(),
-        )
+        config = Configuration(list(graphes), self.debut.valeur(), self.fin.valeur())
         if not self._ecrire_config(nom, config):
             return False
         self._remplir_configs(nom)
@@ -903,15 +993,9 @@ class FenetrePrincipale(QMainWindow):
 
     def memoriser_config(self) -> None:
         nom = self.choix_config.currentText()
-        config = replace(
-            self._config(),
-            fichiers=self.liste_fichiers.coches(),
-            debut=self.debut.valeur(),
-            fin=self.fin.valeur(),
-            groupe=self._groupe_actuel(),
-        )
+        config = replace(self._config(), debut=self.debut.valeur(), fin=self.fin.valeur())
         if self._ecrire_config(nom, config):
-            self.statusBar().showMessage(f"Fichiers et limites enregistrés dans « {nom} ».", 5000)
+            self.statusBar().showMessage(f"Limites de temps enregistrées dans « {nom} ».", 5000)
 
     def _supprimer_config(self) -> None:
         nom = self.choix_config.currentText()
@@ -986,10 +1070,16 @@ class FenetrePrincipale(QMainWindow):
         self.onglets.setCurrentIndex(1)
 
     def enregistrer_graphe(self, remplacer: bool = False) -> None:
-        """Ajoute le graphe composé à la configuration, ou remplace celui qu'on modifie."""
-        if not self._config_enregistree() and not self._demander_nouvelle_config():
+        """Ajoute le graphe composé à la configuration choisie, ou remplace celui qu'on modifie."""
+        if remplacer:
+            nom_config = self.choix_config.currentText()
+        elif self.destination.currentIndex() < self.destination.count() - 1:
+            nom_config = self.destination.currentText()
+        elif self._demander_nouvelle_config():
+            nom_config = self.choix_config.currentText()
+        else:
             return
-        config = self._config()
+        config = self.configurations[nom_config]
         graphe = self.graphe_compose()
         graphe.nom = graphe.nom or self._nom_par_defaut(graphe)
         ancien = self._graphe_modifie if remplacer else None
@@ -997,7 +1087,7 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Nom déjà utilisé",
-                f"Cette configuration contient déjà un graphe « {graphe.nom} ». "
+                f"« {nom_config} » contient déjà un graphe « {graphe.nom} ». "
                 "Donnez un autre nom.",
             )
             return
@@ -1005,8 +1095,10 @@ class FenetrePrincipale(QMainWindow):
             graphes = [graphe if g.nom == ancien else g for g in config.graphes]
         else:
             graphes = [*config.graphes, graphe]
-        if self._ecrire_config(self.choix_config.currentText(), replace(config, graphes=graphes)):
+        if self._ecrire_config(nom_config, replace(config, graphes=graphes)):
             self._composer(Graphe())
+            self._remplir_configs(nom_config)
+            self.reglages.setValue("configuration", nom_config)
             self._remplir_graphes([graphe.nom])
             self.onglets.setCurrentIndex(0)
 
@@ -1052,6 +1144,84 @@ class FenetrePrincipale(QMainWindow):
             self._remplir_graphes([g.nom for g in graphes[:1]])
             self._tracer()
 
+    # -------------------------------------------------------- copie et export
+
+    def copier(self, nom: str | None = None) -> None:
+        """Met dans le presse-papiers le graphe nommé, ou tout ce qui est affiché."""
+        if self.defilement.isHidden():
+            return
+        QApplication.clipboard().setImage(self.graphes.image(nom))
+        quoi = f"Graphe « {nom} » copié" if nom else "Image copiée"
+        self.statusBar().showMessage(f"{quoi} : Ctrl + V pour coller dans PowerPoint ou Word.", 5000)
+
+    def _exporter_config(self) -> None:
+        choix = QFileDialog.getExistingDirectory(
+            self, "Dossier d'export", self.reglages.value("export", "")
+        )
+        if not choix:
+            return
+        self.reglages.setValue("export", choix)
+        try:
+            dossier, nb, sans_donnees = self.exporter_config(Path(choix))
+        except OSError as e:
+            QMessageBox.warning(self, "Export impossible", str(e))
+            return
+        texte = f"{nb} graphes enregistrés dans :\n{dossier}"
+        if sans_donnees:
+            texte += "\n\nSans données dans les fichiers cochés, non exportés :\n"
+            texte += "\n".join(sans_donnees)
+        message = QMessageBox(QMessageBox.Icon.Information, "Export", texte, parent=self)
+        ouvrir = message.addButton("Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
+        message.addButton(QMessageBox.StandardButton.Close).setText("Fermer")
+        message.exec()
+        if message.clickedButton() is ouvrir:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(dossier)))
+
+    def exporter_config(self, parent: Path) -> tuple[Path, int, list[str]]:
+        """Une image par graphe de la configuration, dans un nouveau sous-dossier.
+
+        Renvoie ce sous-dossier, le nombre d'images et les graphes sans données.
+        """
+        graphes, fichiers = self._config().graphes, self.liste_fichiers.coches()
+        groupe = self._groupe_actuel() or f"{len(fichiers)} fichiers"
+        base = nom_de_fichier(f"{self.choix_config.currentText()} - {groupe}")
+        dossier, n = parent / base, 2
+        while dossier.exists():  # ne jamais écraser un export précédent
+            dossier, n = parent / f"{base} ({n})", n + 1
+        dossier.mkdir(parents=True)
+
+        zone = ZoneGraphes()
+        zone.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        zone.reprendre_couleurs(self.graphes)
+        zone.show()
+        avancement = QProgressDialog("Export des graphes…", "Annuler", 0, len(graphes), self)
+        avancement.setWindowModality(Qt.WindowModality.WindowModal)
+        self._minuterie.stop()  # pas de relecture des CSV pendant l'export
+        nb, sans_donnees = 0, []
+        chiffres = len(str(len(graphes)))
+        largeur, hauteur = TAILLE_EXPORT
+        try:
+            for i, graphe in enumerate(graphes):
+                avancement.setValue(i)
+                if avancement.wasCanceled():
+                    break
+                donnees, _ = self._lire_donnees([graphe], fichiers)
+                zone.tracer([graphe], fichiers, donnees)
+                if zone.vide:
+                    sans_donnees.append(graphe.nom)
+                    continue
+                zone.resize(largeur, max(hauteur, zone.nb_cadres * hauteur // 2))
+                QApplication.processEvents()  # mise en page avant l'image
+                nom = f"{i + 1:0{chiffres}d} - {nom_de_fichier(graphe.nom)}.png"
+                zone.exporter_png(str(dossier / nom))
+                nb += 1
+        finally:
+            avancement.close()
+            zone.close()
+            if self.auto.isChecked():
+                self._minuterie.start()
+        return dossier, nb, sans_donnees
+
     # ----------------------------------------------------------------- divers
 
     def _confirmer(self, question: str) -> bool:
@@ -1070,4 +1240,5 @@ class FenetrePrincipale(QMainWindow):
 
     def closeEvent(self, evenement) -> None:
         self.reglages.setValue("geometrie", self.saveGeometry())
+        self.reglages.setValue("separateur", self.separateur.saveState())
         super().closeEvent(evenement)

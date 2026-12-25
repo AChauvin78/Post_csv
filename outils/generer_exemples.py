@@ -96,14 +96,13 @@ def main() -> None:
     ]  # fmt: skip
     configs = Configurations(SORTIE)
     configs.enregistrer(
-        "Pompe neuve, essai complet",
-        Configuration(graphes, [f"pompe_neuve_{n}rpm.csv" for n in (2000, 2500, 3000)]),
+        "Essai complet",
+        Configuration(graphes),
     )
     configs.enregistrer(
-        "Neuve contre usée, fermeture de vanne",
+        "Fermeture de vanne",
         Configuration(
             graphes,
-            ["pompe_neuve_3000rpm.csv", "pompe_usee_3000rpm.csv"],
             debut=Limite("H1", -2),
             fin=Limite("H2"),
         ),

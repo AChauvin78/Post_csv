@@ -112,7 +112,7 @@ def test_reperes_du_dossier(tmp_path):
 def test_configurations(tmp_path):
     configs = Configurations(tmp_path)
     graphes = [Graphe("g1", x="Débit", y=["P"], disposition="superpose", points=True), Graphe("g2")]
-    c = Configuration(graphes, ["é.csv"], Limite("H0", -1), Limite("fixe", 8))
+    c = Configuration(graphes, Limite("H0", -1), Limite("fixe", 8))
     configs.enregistrer("Été", c)
     configs.enregistrer("b", Configuration())
     relu = Configurations(tmp_path)
@@ -133,7 +133,7 @@ def test_configuration_de_la_premiere_version(tmp_path):
         ' "disposition": "superpose", "points": true}}',
     )
     assert Configurations(tmp_path)["c"] == Configuration(
-        [Graphe("c", "Q", ["P"], "superpose", True)], ["a.csv"]
+        [Graphe("c", "Q", ["P"], "superpose", True)]
     )
 
 

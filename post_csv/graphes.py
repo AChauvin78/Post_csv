@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QCursor, QFont, QImage, QPainter
 from pyqtgraph.graphicsItems.LegendItem import ItemSample
 
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
@@ -16,7 +16,11 @@ from .style import COULEURS, ENCRE, ENCRE_CLAIRE, FOND, TRAITS, Attribution, sty
 pg.setConfigOptions(background=FOND, foreground=ENCRE_CLAIRE, antialias=True)
 
 RAYON_SURVOL = 25  # pixels
-HAUTEUR_MIN = 190  # pixels par graphe
+HAUTEUR_MIN = 190  # pixels par cadre
+HAUTEUR_CONFORT = 300  # en dessous, un écran assez large passe sur plusieurs colonnes
+LARGEUR_COLONNE = 800
+ETIREMENT_MAX = 5  # largeur / hauteur d'un cadre
+ECHELLE_IMAGE = 2  # images deux fois plus fines que l'écran, nettes dans un document
 LIGNES_LEGENDE = 18  # au-delà, la légende passe sur plusieurs colonnes
 SEUIL_TRAIT_FIN = 20_000  # points par cadre : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
 
@@ -30,9 +34,13 @@ class NuagePoints(pg.PlotCurveItem):
         valides = np.isfinite(x) & np.isfinite(y)
         x, y = x[valides], y[valides]
         super().__init__(x, y, pen=pg.mkPen(couleur, width=self.TAILLE))
-        self._stylo = pg.mkPen(couleur, width=self.TAILLE)
-        self._stylo.setCapStyle(Qt.PenCapStyle.RoundCap)
         self._xy = x, y
+
+    def grossir(self, facteur: float) -> None:
+        self._taille = self.TAILLE * facteur
+        self._stylo = pg.mkPen(self.opts["pen"].color(), width=self._taille)
+        self._stylo.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self.update()
 
     def paint(self, peintre, *_) -> None:
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -44,7 +52,7 @@ class NuagePoints(pg.PlotCurveItem):
         x, y = self._xy
         t, cadre = peintre.worldTransform(), peintre.viewport()
         px, py = x * t.m11() + t.dx(), y * t.m22() + t.dy()
-        n = self.TAILLE
+        n = self._taille
         visibles = (px > -n) & (px < cadre.width() + n) & (py > -n) & (py < cadre.height() + n)
         x, y = x[visibles], y[visibles]
         colonnes = (px[visibles] // 2).astype(np.int64)
@@ -72,6 +80,16 @@ class Courbe:
     y: np.ndarray
     x_croissant: bool
     element: pg.GraphicsObject | None = None  # objet affiché dans le graphe
+    epaisseur: int = 2
+
+    def grossir(self, facteur: float) -> None:
+        """Les traits se mesurent en pixels réels : les adapter à la finesse de l'image."""
+        if isinstance(self.element, NuagePoints):
+            self.element.grossir(facteur)
+        else:
+            stylo = pg.mkPen(self.element.opts["pen"])
+            stylo.setWidthF(self.epaisseur * facteur)
+            self.element.setPen(stylo)
 
 
 def preparer(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -99,6 +117,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._numeros_capteurs: dict[str, Attribution] = {}
         self._numeros_couples: dict[str, Attribution] = {}
         self._limites = None
+        self._colonnes, self._tailles, self._finesse = 1, [], 1.0
         self._survol = None
         self._proxy = pg.SignalProxy(
             self.scene().sigMouseMoved, rateLimit=40, slot=lambda args: self._survoler(args[0])
@@ -123,7 +142,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._effacer_survol()
         self.clear()
         self._cadres, self._courbes = {}, {}
-        manquants = []
+        manquants, a_placer = [], []
         for graphe in graphes:
             nom = graphe.nom
             couples = [(f, c) for c in graphe.y for f in fichiers]
@@ -131,11 +150,58 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             self._numeros_couples.setdefault(nom, Attribution()).mettre_a_jour(couples)
             groupes, absents = self._grouper(graphe, fichiers, donnees)
             manquants += absents
-            self._ajouter_graphe(graphe, groupes, len(fichiers))
-        self.setMinimumHeight(HAUTEUR_MIN * len(self._cadres))
+            if groupes:
+                a_placer.append((graphe, groupes))
+        self._placer(a_placer, len(fichiers))
         self._lier_axes()
         self._restaurer_zooms(zooms)
         return list(dict.fromkeys(manquants))
+
+    def _placer(self, a_placer: list[tuple], nb_fichiers: int) -> None:
+        """Empile les cadres, ou les range en colonnes si l'écran est large.
+
+        Les cadres d'un même graphe restent empilés, sauf s'il est seul affiché.
+        """
+        for rangee in range(self.ci.layout.rowCount()):
+            self.ci.layout.setRowStretchFactor(rangee, 0)
+        seul = len(a_placer) == 1
+        tailles = [len(groupes) for _, groupes in a_placer]
+        self._tailles = [1] * tailles[0] if seul else tailles
+        self._colonnes = n = self._nb_colonnes()
+        self._finesse = self.devicePixelRatioF()
+        rang = 0
+        for i, (graphe, groupes) in enumerate(a_placer):
+            if seul or n == 1:
+                places = [(self, (rang + k) // n, (rang + k) % n) for k in range(len(groupes))]
+                rang += len(groupes)
+            else:
+                case = self.addLayout(row=i // n, col=i % n)
+                case.setContentsMargins(0, 0, 0, 0)
+                places = [(case, k, 0) for k in range(len(groupes))]
+                self.ci.layout.setRowStretchFactor(i // n, self._hauteurs(n)[i // n])
+            self._ajouter_graphe(graphe, groupes, nb_fichiers, places)
+        self.setMinimumHeight(HAUTEUR_MIN * sum(self._hauteurs(n)))
+
+    def _hauteurs(self, colonnes: int) -> list[int]:
+        """Nombre de cadres empilés dans chaque rangée."""
+        t = self._tailles
+        return [max(t[i : i + colonnes]) for i in range(0, len(t), colonnes)]
+
+    def _nb_colonnes(self) -> int:
+        """Le moins de colonnes possible sans cadres trop bas ni trop étirés."""
+        cadre = self.parentWidget()
+        if cadre is None or not self._tailles:
+            return 1
+        maximum = max(1, min(len(self._tailles), cadre.width() // LARGEUR_COLONNE))
+        for n in range(1, maximum):
+            hauteur = cadre.height() / sum(self._hauteurs(n))
+            if hauteur >= max(HAUTEUR_CONFORT, cadre.width() / n / ETIREMENT_MAX):
+                return n
+        return maximum
+
+    def a_redisposer(self) -> bool:
+        """Vrai si la fenêtre a changé de taille ou d'écran au point de changer la disposition."""
+        return (self._nb_colonnes(), self.devicePixelRatioF()) != (self._colonnes, self._finesse)
 
     @property
     def vide(self) -> bool:
@@ -162,9 +228,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             groupes.setdefault(cle, []).append(Courbe(fichier, capteur, x, y, croissant))
         return groupes, manquants
 
-    def _ajouter_graphe(self, graphe: Graphe, groupes: dict[str, list[Courbe]], nb: int) -> None:
+    def _ajouter_graphe(
+        self, graphe: Graphe, groupes: dict[str, list[Courbe]], nb: int, places: list[tuple]
+    ) -> None:
         for rang, (sous_cle, courbes) in enumerate(groupes.items()):
-            cadre = self.addPlot(row=len(self._cadres), col=0)
+            conteneur, rangee, colonne = places[rang]
+            cadre = conteneur.addPlot(row=rangee, col=colonne)
             cle = (graphe.nom, graphe.x, graphe.disposition, sous_cle)
             self._cadres[cle], self._courbes[cle] = cadre, courbes
 
@@ -182,9 +251,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 labelTextColor=ENCRE,
                 colCount=(len(courbes) - 1) // LIGNES_LEGENDE + 1,
             )
-            epaisseur = 1 if sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN else 2
+            fin = sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN
             for c in courbes:
-                self._ajouter_courbe(cadre, c, graphe, nb, epaisseur)
+                c.epaisseur = 1 if fin else 2
+                self._ajouter_courbe(cadre, c, graphe, nb)
+                self._ajuster_trait(c, self._finesse)
             # Une seule courbe : son nom reste affiché, sauf si le titre et l'axe suffisent.
             legende.setVisible(len(courbes) > 1 or not par_fichier)
 
@@ -229,9 +300,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return fichier  # le capteur est déjà le titre de l'axe Y
         return f"{fichier} · {c.capteur}"
 
-    def _ajouter_courbe(
-        self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int, epaisseur: int
-    ) -> None:
+    def _ajuster_trait(self, c: Courbe, finesse: float) -> None:
+        """Même épaisseur apparente à l'écran, agrandi ou non par Windows, et dans une image."""
+        rapide = c.epaisseur == 1 and not isinstance(c.element, NuagePoints)
+        c.grossir(1 if rapide else finesse)
+
+    def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int) -> None:
         couleur, trait = self._style(c, graphe, nb)
         nom = html.escape(self._nom(c, graphe))
         if graphe.points:
@@ -239,7 +313,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             cadre.addItem(c.element)
             cadre.legend.addItem(LegendePoint(c.element), nom)
             return
-        stylo = pg.mkPen(couleur, width=epaisseur, style=trait)
+        stylo = pg.mkPen(couleur, width=c.epaisseur, style=trait)
         c.element = cadre.plot(c.x, c.y, name=nom, connect="finite", pen=stylo)
         if c.x_croissant:
             # Affichage fluide des gros fichiers, sans perdre les pics.
@@ -334,8 +408,50 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
 
     # ----------------------------------------------------------------- export
 
-    def exporter_png(self, chemin: str) -> None:
+    def reprendre_couleurs(self, autre: "ZoneGraphes") -> None:
+        """Mêmes couleurs par fichier que dans l'autre zone."""
+        self._numeros_fichiers = autre._numeros_fichiers
+
+    @property
+    def nb_cadres(self) -> int:
+        return len(self._cadres)
+
+    def graphe_sous_souris(self) -> str | None:
+        position = self.mapFromGlobal(QCursor.pos())
+        if self.isVisible() and self.rect().contains(position):
+            for cle, cadre in self._cadres.items():
+                if cadre.sceneBoundingRect().contains(self.mapToScene(position)):
+                    return cle[0]
+        return None
+
+    def image(self, nom: str | None = None) -> QImage:
+        """Image des graphes affichés, ou d'un seul si son nom est donné."""
         self._effacer_survol()
-        image = self.grab()
-        if not image.save(chemin, "PNG"):
+        zone = QRectF(self.rect())
+        if nom is not None:
+            zone = QRectF()
+            for cle, cadre in self._cadres.items():
+                if cle[0] == nom:
+                    zone = zone.united(cadre.sceneBoundingRect())
+        source = zone.toAlignedRect().intersected(self.rect())
+        image = QImage(source.size() * ECHELLE_IMAGE, QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(ECHELLE_IMAGE)
+        image.fill(FOND)
+        peintre = QPainter(image)
+        courbes = [c for cs in self._courbes.values() for c in cs]
+        for c in courbes:
+            self._ajuster_trait(c, ECHELLE_IMAGE)
+        self.render(peintre, QRectF(0, 0, source.width(), source.height()), source)
+        peintre.end()
+        for c in courbes:
+            self._ajuster_trait(c, self._finesse)
+        # Taille annoncée aux autres logiciels : celle de l'écran, à 96 points par pouce.
+        image.setDevicePixelRatio(1)
+        points_par_metre = round(96 * ECHELLE_IMAGE / 0.0254)
+        image.setDotsPerMeterX(points_par_metre)
+        image.setDotsPerMeterY(points_par_metre)
+        return image
+
+    def exporter_png(self, chemin: str) -> None:
+        if not self.image().save(chemin, "PNG"):
             raise OSError(f"impossible d'écrire {chemin}")

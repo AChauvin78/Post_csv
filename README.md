@@ -27,30 +27,27 @@ Les fichiers `H0.csv`, `H1.csv`, etc., placés dans le même dossier, donnent le
 
 ## Utilisation
 
-### Au quotidien : onglet « Configuration »
+### Au quotidien
 
-Une configuration réunit un groupe de fichiers CSV et un groupe de graphes, par exemple tous les essais d'une campagne sur une machine.
-
-1. Choisir une configuration. Elle coche ses fichiers, règle les limites de temps et liste ses graphes.
-2. Cliquer sur un graphe pour l'afficher. Ctrl + clic ou Maj + clic pour en afficher plusieurs, Ctrl + A pour tous.
+1. Choisir une **configuration** : c'est une liste de graphes, avec ses limites de temps.
+2. Choisir un **groupe de fichiers** au-dessus de la liste des fichiers, ou cocher des fichiers.
 3. Faire défiler les graphes avec « Précédent » et « Suivant », ou Alt + ← et Alt + →. Un zoom sur l'axe X est gardé si le graphe suivant a le même axe X.
+
+Les deux choix sont indépendants : changer de configuration garde les fichiers, et changer de groupe garde les graphes. Pour afficher plusieurs graphes ensemble : Ctrl + clic ou Maj + clic dans la liste, Ctrl + A pour tous. Sur un écran large, ils se rangent en colonnes. L'outil rouvre la dernière configuration et les derniers fichiers utilisés.
 
 ### Groupes de fichiers
 
 Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les essais de la machine 1.
 
 - **Créer** : cocher les fichiers, puis « Enregistrer le groupe… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
-- **Utiliser** : le choisir dans la liste déroulante au-dessus des fichiers. Il remplace les fichiers cochés, et les graphes affichés restent les mêmes.
 - **Mettre à jour** : le choisir, cocher ou décocher des fichiers, puis l'enregistrer sous le même nom. Un nouveau CSV n'est pas ajouté tout seul.
 
-Une configuration créée ou enregistrée pendant qu'un groupe est choisi reste liée à ce groupe : elle suit ses mises à jour.
+### Configurations de graphes
 
-### Créer une configuration
+- **Nouvelle…** crée une configuration vide, **Dupliquer…** reprend les graphes de celle affichée.
+- **Enregistrer les limites** : retrouver les limites de temps actuelles à chaque fois que cette configuration est choisie.
 
-- **Nouvelle…** : cocher les fichiers, créer la configuration, puis y ajouter des graphes.
-- **Dupliquer…** : reprendre les mêmes graphes pour une autre machine ou une autre campagne. Cocher les fichiers de cette machine, puis dupliquer : la nouvelle configuration reçoit les graphes et les fichiers cochés, et celle d'origine ne change pas.
-
-Cocher d'autres fichiers ou changer les limites ne modifie pas la configuration, sauf en cliquant sur « Enregistrer ». « Garder ces fichiers en changeant de configuration » permet d'appliquer les graphes d'une autre configuration aux fichiers déjà cochés.
+Dans les versions précédentes, une configuration contenait aussi des fichiers. À l'ouverture, ces listes sont transformées en groupes de fichiers.
 
 ### Tracer tous les capteurs d'un coup
 
@@ -59,11 +56,17 @@ Cocher d'autres fichiers ou changer les limites ne modifie pas la configuration,
 
 Un capteur peut manquer dans certains CSV : les fichiers qui l'ont sont tracés, et le bas de la fenêtre signale les autres. Un graphe grisé n'a aucune donnée dans les fichiers cochés, et le défilement le saute.
 
-### Ajouter un graphe : onglet « Composer un graphe »
+### Tracer un graphe particulier : onglet « Composer un graphe »
 
-Choisir l'axe X (le temps ou un capteur), les capteurs en Y et l'affichage : un graphe par capteur, un graphe par fichier, ou tout sur un seul graphe. L'aperçu suit chaque clic. « Ajouter à la configuration » enregistre aussitôt le graphe.
+Choisir l'axe X (le temps ou un capteur), les capteurs en Y et l'affichage : un graphe par capteur, un graphe par fichier, ou tout sur un seul graphe. Le graphe s'affiche directement avec les fichiers cochés.
 
-Pour changer un graphe existant, double-cliquer dessus ou utiliser « Modifier… ».
+L'enregistrer est facultatif : « Ajouter » le met dans une configuration existante ou dans une nouvelle. Pour changer un graphe existant, double-cliquer dessus ou utiliser « Modifier… ».
+
+### Copier et exporter
+
+- **Copier** : met l'image affichée dans le presse-papiers, à coller dans PowerPoint ou Word. Avec Ctrl + C, seul le graphe sous la souris est copié.
+- **Exporter > Tous les graphes de la configuration…** : enregistre une image PNG par graphe, avec les fichiers cochés, dans un nouveau sous-dossier « configuration - groupe » du dossier choisi. Les limites de temps s'appliquent, pas le zoom.
+- **Exporter > L'image affichée…** : enregistre ce qui est à l'écran, zoom compris.
 
 ### Limites de temps
 
@@ -75,7 +78,6 @@ Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec u
 - **Lire une valeur** : passer la souris près d'une courbe.
 - **Masquer une courbe** : cliquer sur son trait dans la légende. La légende peut être déplacée.
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.
-- **Exporter en PNG** : enregistre les graphes affichés.
 
 Les configurations sont enregistrées dans `post_csv_configurations.json` et les groupes de fichiers dans `post_csv_groupes.json`, dans le dossier des CSV.
 
