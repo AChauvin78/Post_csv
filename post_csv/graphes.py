@@ -83,6 +83,7 @@ class Courbe:
     x_croissant: bool
     element: pg.GraphicsObject | None = None  # objet affiché dans le graphe
     epaisseur: int = 2
+    vue: pg.ViewBox | None = None  # celle de l'axe de gauche ou de droite
     rouge: bool = False  # mise en avant demandée : devant les autres
 
     def grossir(self, facteur: float) -> None:
@@ -112,6 +113,89 @@ def preparer(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return x[presents], y[presents]
 
 
+class Vue(pg.ViewBox):
+    """Vue principale d'un cadre, avec si besoin une seconde échelle Y à droite.
+
+    La souris agit sur les deux échelles dans le graphe, et sur une seule au-dessus de son axe.
+    """
+
+    droite: "VueDroite | None" = None
+
+    def __init__(self):
+        super().__init__()
+        self.liees: list[pg.ViewBox] = []  # vues qui suivent l'axe X de celle-ci
+        self.a_la_souris = False
+
+    def wheelEvent(self, evenement, axis=None) -> None:
+        self._suivre(lambda: super(Vue, self).wheelEvent(evenement, axis), axis)
+
+    def mouseDragEvent(self, evenement, axis=None) -> None:
+        self._suivre(lambda: super(Vue, self).mouseDragEvent(evenement, axis), axis)
+
+    def _suivre(self, action, axis) -> None:
+        """Applique aussi le zoom ou le déplacement vertical à l'échelle de droite."""
+        a, b = self.viewRange()[1]
+        self.a_la_souris = True
+        try:
+            action()
+        finally:
+            self.a_la_souris = False
+        a2, b2 = self.viewRange()[1]
+        if self.droite and axis is None and (a, b) != (a2, b2):
+            c, d = self.droite.viewRange()[1]
+            k = (d - c) / (b - a)
+            self.droite.setYRange(c + (a2 - a) * k, c + (b2 - a) * k, padding=0)
+
+    def linkedViewChanged(self, vue, axe) -> None:
+        """Une vue qui suit celle-ci ne change son étendue que si on la zoome à la souris."""
+        if vue not in self.liees or getattr(vue, "a_la_souris", False):
+            super().linkedViewChanged(vue, axe)
+
+    def childrenBounds(self, *args, **options):
+        """L'étendue en X tient compte de toutes les courbes de même axe X."""
+        x, y = super().childrenBounds(*args, **options)
+        for vue in self.liees:
+            autre = vue.childrenBounds(*args, **options)[0]
+            if x and autre:
+                x = [min(x[0], autre[0]), max(x[1], autre[1])]
+            x = x or autre
+        return [x, y]
+
+
+class VueDroite(pg.ViewBox):
+    """Seconde échelle Y, superposée à la vue principale qui reçoit la souris à sa place."""
+
+    def __init__(self, cadre: pg.PlotItem):
+        super().__init__(enableMenu=False)
+        self.setParentItem(cadre)  # après l'initialisation, sinon l'échelle ne s'ajuste pas seule
+        self._principale = cadre.vb
+        self.placer(False)
+        cadre.vb.droite = self
+        cadre.vb.liees.append(self)
+        self.setXLink(cadre.vb)
+        cadre.vb.sigResized.connect(self._caler)
+        self._caler()
+
+    def placer(self, devant: bool) -> None:
+        self.setZValue(self._principale.zValue() + (1 if devant else -1))
+
+    def _caler(self) -> None:
+        self.setGeometry(self._principale.geometry())
+        self.linkedViewChanged(self._principale, self.XAxis)
+
+    def wheelEvent(self, evenement, axis=None) -> None:
+        if axis is None:
+            evenement.ignore()
+        else:
+            super().wheelEvent(evenement, axis)
+
+    def mouseDragEvent(self, evenement, axis=None) -> None:
+        if axis is None:
+            evenement.ignore()
+        else:
+            super().mouseDragEvent(evenement, axis)
+
+
 class ZoneGraphes(pg.GraphicsLayoutWidget):
     """Affiche une liste de graphes. Un graphe peut occuper plusieurs cadres empilés."""
 
@@ -121,6 +205,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._cadres: dict[tuple, pg.PlotItem] = {}
         self._courbes: dict[tuple, list[Courbe]] = {}
         self._graphes: dict[str, Graphe] = {}
+        self._fichiers: list[str] = []
         self._nb_fichiers = 0
         self.legende = Legende()  # à placer à côté
         self.legende.survolee.connect(self._mettre_en_avant)
@@ -158,7 +243,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
-        zooms = self._lire_zooms() if limites == self._limites else {}
+        garder = limites == self._limites
+        zooms = self._lire_zooms() if garder else {}
+        zooms_droite = self._lire_zooms_droite() if garder else {}
         self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
         self._rouges, self._nom_rouge = rouges, nom_rouge
         self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
@@ -166,7 +253,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         for f, g in (groupes or {}).items():  # rang stable, même si des fichiers sont décochés
             self._rangs[f] = tailles[g]
             tailles[g] += 1
-        self._graphes, self._nb_fichiers = {g.nom: g for g in graphes}, len(fichiers)
+        self._graphes = {g.nom: g for g in graphes}
+        self._fichiers, self._nb_fichiers = list(fichiers), len(fichiers)
         self._numeros_fichiers.mettre_a_jour(fichiers)
         self._effacer_survol()
         self.clear()
@@ -185,6 +273,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self.legende.remplir(self._entrees([g.nom for g, _ in a_placer]))
         self._lier_axes()
         self._restaurer_zooms(zooms)
+        for cle, plage in zooms_droite.items():
+            if cle in self._cadres and self._cadres[cle].vb.droite:
+                self._cadres[cle].vb.droite.setYRange(*plage, padding=0)
         return list(dict.fromkeys(manquants))
 
     def _placer(self, a_placer: list[tuple]) -> None:
@@ -265,12 +356,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     ) -> None:
         for rang, (sous_cle, courbes) in enumerate(groupes.items()):
             conteneur, rangee, colonne = places[rang]
-            cadre = conteneur.addPlot(row=rangee, col=colonne)
+            cadre = conteneur.addPlot(row=rangee, col=colonne, viewBox=Vue())
             cle = (graphe.nom, graphe.x, graphe.disposition, sous_cle)
             self._cadres[cle], self._courbes[cle] = cadre, courbes
 
-            capteurs = list(dict.fromkeys(c.capteur for c in courbes))
-            self._habiller(cadre, self._titre_x(graphe.x), capteurs[0] if len(capteurs) == 1 else "")
+            self._habiller(cadre, graphe, courbes)
             par_fichier = graphe.disposition == PAR_FICHIER
             titres = [graphe.nom] if rang == 0 and graphe.nom else []
             titres += [sous_cle] if par_fichier else []
@@ -291,27 +381,64 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def _titre_x(self, x: str) -> str:
         return self._titre_temps if x == TEMPS else x
 
-    def _habiller(self, cadre: pg.PlotItem, titre_x: str, titre_y: str) -> None:
+    def _habiller(self, cadre: pg.PlotItem, graphe: Graphe, courbes: list[Courbe]) -> None:
+        """Axes, titres et grille. L'axe de droite n'existe que s'il reste une courbe à gauche."""
+        capteurs = list(dict.fromkeys(c.capteur for c in courbes))
+        droite = [c for c in capteurs if c in graphe.droite]
+        gauche = [c for c in capteurs if c not in graphe.droite]
+        if not droite or not gauche:
+            gauche, droite = capteurs, []
+        for c in courbes:
+            c.vue = cadre.vb
         cadre.showGrid(x=True, y=True, alpha=0.15)
         cadre.setMenuEnabled(False)
-        for cote, titre in (("bottom", titre_x), ("left", titre_y)):
+        titres = {
+            "bottom": self._titre_x(graphe.x),
+            "left": ", ".join(gauche) if droite or len(gauche) == 1 else "",
+        }
+        if droite:
+            vue = VueDroite(cadre)
+            for c in courbes:
+                if c.capteur in droite:
+                    c.vue = vue
+            cadre.showAxis("right")
+            cadre.getAxis("right").linkToView(vue)
+            cadre.getAxis("right").setGrid(False)
+            titres["right"] = ", ".join(droite)
+        seuls = {"left": gauche, "right": droite}
+        for cote, titre in titres.items():
             axe = cadre.getAxis(cote)
             axe.enableAutoSIPrefix(False)  # garder les unités du fichier
             axe.setTextPen(ENCRE_CLAIRE)
             # Place fixe d'un graphe à l'autre, sinon le titre peut chevaucher les graduations.
             axe.setStyle(autoReduceTextSpace=False)
+            encre = ENCRE
+            if droite and len(seuls.get(cote, ())) == 1 and self._sens_couleur(graphe) == CAPTEUR:
+                # La couleur désigne le capteur : l'axe prend celle de sa courbe.
+                encre = couleur(self._numeros_capteurs[graphe.nom][seuls[cote][0]])
+                axe.setTextPen(encre)
             if titre:
-                axe.setLabel(html.escape(titre), color=ENCRE)
+                axe.setLabel(html.escape(titre), color=encre)
 
     def _lier_axes(self) -> None:
         """Zoom commun pour les cadres de même axe X, et axes Y alignés."""
         premiers: dict[str, pg.PlotItem] = {}
         for (_, x, _, _), cadre in self._cadres.items():
             if x in premiers:
+                premiers[x].vb.liees.append(cadre.vb)  # avant la liaison, qui a un effet immédiat
                 cadre.setXLink(premiers[x])
             premiers.setdefault(x, cadre)
             if len(self._cadres) > 1:
                 cadre.getAxis("left").setWidth(70)
+        if len(self._cadres) > 1 and any(c.vb.droite for c in self._cadres.values()):
+            for cadre in self._cadres.values():
+                axe = cadre.getAxis("right")
+                if not cadre.vb.droite:  # même largeur de tracé que les autres
+                    cadre.showAxis("right")
+                    axe.setGrid(False)
+                    axe.setStyle(showValues=False, tickLength=0)
+                    axe.setPen(None)
+                axe.setWidth(70)
 
     # ------------------------------------------------------ couleurs et légende
 
@@ -375,10 +502,18 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                         teinte, trait = self._style(siennes[0], graphe)
                         teinte = teinte if sens[n] == CAPTEUR else ENCRE
                         points = graphe.points
-                        lignes.append(Entree(y, teinte, trait, points, courbes=siennes))
+                        nom = y + self._cote(siennes[0])
+                        lignes.append(Entree(nom, teinte, trait, points, courbes=siennes))
             entrees += [Entree(titre, titre=True)] if titre and lignes else []
             entrees += lignes
         return entrees
+
+    @staticmethod
+    def _cote(c: Courbe) -> str:
+        """Axe sur lequel lire la courbe, quand le cadre en a deux."""
+        if isinstance(c.vue, VueDroite):
+            return " (axe droit)"
+        return " (axe gauche)" if c.vue.droite else ""
 
     def _lignes_fichiers(
         self, courbes: list[Courbe], noms: list[str], avec_capteur: bool = False
@@ -397,7 +532,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 graphe = next(g for g in map(self._graphes.get, noms) if c.capteur in g.y)
                 teinte, trait = self._style(c, graphe)
                 lignes[cle] = Entree(
-                    f"{nom} · {capteur}" if capteur else nom,
+                    f"{nom} · {capteur}{self._cote(c)}" if capteur else nom,
                     teinte,
                     trait if avec_capteur else None,
                     graphe.points,
@@ -415,7 +550,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 n = self._numeros_groupes.get(section)
                 teinte = gris(1) if n is None else nuance(n, len(self._numeros_groupes), 0)
                 entrees.append(Entree(section, teinte, titre=True, courbes=sections[section]))
-            entrees += sorted(siennes, key=lambda e: not e.courbes[0].rouge)
+            entrees += sorted(
+                siennes,
+                key=lambda e: (not e.courbes[0].rouge, self._fichiers.index(e.courbes[0].fichier)),
+            )
         return entrees
 
     def _ajuster_trait(self, c: Courbe, finesse: float, devant: bool = False) -> None:
@@ -427,6 +565,29 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         rapide = c.epaisseur == 1 and not points
         c.grossir(1 if rapide else finesse)
 
+    def _allonger(self, c: Courbe, cadre: pg.PlotItem) -> float:
+        """Allonge les tirets d'une mesure bruitée, dont le tracé en zigzag les rendrait invisibles.
+
+        Rapport entre la longueur du tracé et celle de la courbe lissée, pour un cadre courant.
+        """
+        voisines = [v for cs in self._courbes.values() for v in cs if v.vue is c.vue]
+        xs = [v.x for v in self._courbes_du_cadre(cadre)]
+        largeur = max(map(np.nanmax, xs)) - min(map(np.nanmin, xs))
+        hauteur = max(np.nanmax(v.y) for v in voisines) - min(np.nanmin(v.y) for v in voisines)
+        valides = np.isfinite(c.x) & np.isfinite(c.y)
+        if not largeur or not hauteur or valides.sum() < 200:
+            return 1
+        points = np.column_stack([c.x[valides] * 900 / largeur, c.y[valides] * 600 / hauteur])
+
+        def longueur(p: np.ndarray) -> float:
+            return float(np.hypot(*np.diff(p, axis=0).T).sum())
+
+        lissee = np.array([bloc.mean(axis=0) for bloc in np.array_split(points, 100)])
+        return float(np.clip(longueur(points) / max(longueur(lissee), 1), 1, 15))
+
+    def _courbes_du_cadre(self, cadre: pg.PlotItem) -> list[Courbe]:
+        return next(self._courbes[cle] for cle, autre in self._cadres.items() if autre is cadre)
+
     @staticmethod
     def _plan(c: Courbe) -> int:
         """Ordre d'affichage : le rouge devant, sous la courbe survolée."""
@@ -437,10 +598,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         if graphe.points:
             c.element = NuagePoints(c.x, c.y, teinte)
             c.element.setZValue(self._plan(c))
-            cadre.addItem(c.element)
+            (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
             return
+        if trait:
+            facteur = self._allonger(c, cadre) * 2 / c.epaisseur
+            trait = [v * facteur for v in trait]
         stylo = pg.mkPen(teinte, width=c.epaisseur, dash=trait)
-        c.element = cadre.plot(c.x, c.y, connect="finite", pen=stylo)
+        c.element = pg.PlotDataItem(c.x, c.y, connect="finite", pen=stylo)
+        (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
         c.element.setZValue(self._plan(c))
         if c.rouge and trait is None:
             c.element.curve.setSegmentedLineMode("on")  # trait épais bien plus rapide à dessiner
@@ -454,8 +619,21 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def _lire_zooms(self) -> dict:
         """Zooms choisis à la main, à conserver quand la sélection change."""
         return {
-            cle: (cadre.vb.viewRange(), cadre.vb.autoRangeEnabled())
+            cle: (cadre.vb.viewRange(), self._echelles_auto(cadre.vb))
             for cle, cadre in self._cadres.items()
+        }
+
+    @staticmethod
+    def _echelles_auto(vue: pg.ViewBox) -> tuple[bool, bool]:
+        """Un cadre qui suit l'axe X d'un autre n'a pas de zoom X à lui."""
+        x, y = vue.autoRangeEnabled()
+        return bool(x) or vue.linkedView(pg.ViewBox.XAxis) is not None, bool(y)
+
+    def _lire_zooms_droite(self) -> dict:
+        return {
+            cle: cadre.vb.droite.viewRange()[1]
+            for cle, cadre in self._cadres.items()
+            if cadre.vb.droite and not cadre.vb.droite.autoRangeEnabled()[1]
         }
 
     def _restaurer_zooms(self, zooms: dict) -> None:
@@ -473,6 +651,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def vue_complete(self) -> None:
         for cadre in self._cadres.values():
             cadre.enableAutoRange()
+            if cadre.vb.droite:
+                cadre.vb.droite.enableAutoRange(axis=pg.ViewBox.YAxis)
 
     # ----------------------------------------------------------------- survol
 
@@ -505,12 +685,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
 
     def _montrer_plus_proche(self, cadre, nom_x: str, courbes: list[Courbe], position):
         """Affiche la bulle du point le plus proche et renvoie sa courbe, s'il y en a un."""
-        souris = cadre.vb.mapSceneToView(position)
-        dx, dy = cadre.vb.viewPixelSize()
-        if not dx or not dy:
-            return None
+        reperes = {}
+        for vue in {c.vue for c in courbes}:
+            reperes[vue] = (vue.mapSceneToView(position), *vue.viewPixelSize())
+            if not all(reperes[vue][1:]):
+                return None
         meilleur, distance_min = None, RAYON_SURVOL**2
         for c in courbes:
+            souris, dx, dy = reperes[c.vue]
             debut, fin = 0, len(c.x)
             if c.x_croissant:
                 marge = RAYON_SURVOL * dx
@@ -526,7 +708,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return None
         c, i = meilleur
         x, y = float(c.x[i]), float(c.y[i])
-        (x0, x1), (y0, y1) = cadre.vb.viewRange()
+        (x0, x1), (y0, y1) = c.vue.viewRange()
         groupe = f"  ({self._groupes[c.fichier]})" if c.fichier in (self._groupes or {}) else ""
         texte = pg.TextItem(
             f"{c.fichier}{groupe}\n{c.capteur} = {y:.6g}\n{self._titre_x(nom_x)} = {x:.6g}",
@@ -541,8 +723,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         )
         repere.setZValue(99)
         for element in (repere, texte):
-            cadre.vb.addItem(element, ignoreBounds=True)
-        self._survol = (cadre, repere, texte)
+            c.vue.addItem(element, ignoreBounds=True)
+        if cadre.vb.droite:
+            cadre.vb.droite.placer(devant=c.vue is not cadre.vb)
+        self._survol = (c.vue, repere, texte)
         return c
 
     def _effacer_survol(self) -> None:
@@ -551,9 +735,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
 
     def _effacer_bulle(self) -> None:
         if self._survol:
-            cadre, *elements = self._survol
+            vue, *elements = self._survol
             for element in elements:
-                cadre.vb.removeItem(element)
+                vue.removeItem(element)
+            if isinstance(vue, VueDroite):
+                vue.placer(devant=False)
             self._survol = None
 
     def leaveEvent(self, evenement) -> None:

@@ -68,6 +68,8 @@ Un capteur peut manquer dans certains CSV : les fichiers qui l'ont sont tracés,
 
 Choisir l'axe X (le temps ou un capteur), les capteurs en Y et l'affichage : un graphe par capteur, un graphe par fichier, ou tout sur un seul graphe. Le graphe s'affiche directement avec les fichiers cochés.
 
+**Deux échelles différentes** : pour tracer ensemble une pression vers 2 bar et une température vers 300 K, cocher les deux capteurs, puis choisir la température dans « Axe Y de droite ». Elle a alors sa propre échelle, et la légende indique l'axe de chaque capteur. Ce choix est enregistré avec le graphe. La molette dans le graphe zoome les deux échelles ; au-dessus d'un axe, seulement la sienne.
+
 L'enregistrer est facultatif : « Ajouter » le met dans une configuration existante ou dans une nouvelle. Pour changer un graphe existant, double-cliquer dessus ou utiliser « Modifier… ».
 
 ### Copier et exporter

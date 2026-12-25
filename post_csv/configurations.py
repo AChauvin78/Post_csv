@@ -29,6 +29,7 @@ class Graphe:
     y: list[str] = field(default_factory=list)
     disposition: str = PAR_CAPTEUR
     points: bool = False
+    droite: list[str] = field(default_factory=list)  # capteurs de y lus sur l'axe de droite
 
 
 @dataclass
@@ -94,6 +95,10 @@ class Configurations:
 
     def _ecrire(self, toutes: dict[str, Configuration]) -> None:
         contenu = {nom: asdict(c) for nom, c in toutes.items()}
+        for config in contenu.values():
+            for graphe in config["graphes"]:
+                if not graphe["droite"]:
+                    del graphe["droite"]  # reste lisible par une version sans second axe
         for nom, (fichiers, groupe) in self._anciens.items():
             if nom in contenu:
                 contenu[nom] |= {"fichiers": fichiers, "groupe": groupe}

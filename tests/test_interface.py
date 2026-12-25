@@ -6,7 +6,7 @@ import pytest
 
 import post_csv  # noqa: F401  (à importer avant PySide6)
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QClipboard, QImage
+from PySide6.QtGui import QClipboard, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -78,6 +78,19 @@ def cliquer_legende(f, nom):
     h = hauteur_ligne(len(zone.entrees), zone.height())
     y = round(MARGE + (i + 0.5) * h)
     QTest.mouseClick(zone, Qt.MouseButton.LeftButton, pos=QPoint(20, y))
+
+
+def molette(f, point_scene):
+    """Un cran de molette vers l'avant."""
+    vue = f.graphes.viewport()
+    local = QPointF(f.graphes.mapFromScene(point_scene))
+    evenement = QWheelEvent(
+        local, QPointF(vue.mapToGlobal(local.toPoint())), QPoint(), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )  # fmt: skip
+    QApplication.sendEvent(vue, evenement)
+    QApplication.processEvents()
 
 
 def composer(f, nom, x, *y):
@@ -770,3 +783,104 @@ def test_legende_commune_et_compacte(fenetre, monkeypatch):
     cocher(f.liste_fichiers, "e00.csv")
     f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
     assert legende(f) == ["e00", "P", "Q"]
+
+
+def test_second_axe_y(fenetre):
+    f = fenetre
+    (f.dossier.dossier / "pt.csv").write_text("t,p,T\n0,2,300\n1,2.1,310\n2,2.2,305\n3,,302\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, "pt.csv")
+    composer(f, "", TEMPS, "p", "T")
+    f._remplir_menu_droite()
+    f._menu_droite.actions()[1].trigger()  # T ; passe sur une figure commune
+    assert f.disposition_graphes.currentData() == SUPERPOSE
+    QApplication.processEvents()
+    c = cadre(f)
+    gauche, droite = c.vb, c.vb.droite
+    (y0, y1), (d0, d1) = gauche.viewRange()[1], droite.viewRange()[1]
+    assert 1.9 < y0 < 2 and 2.2 < y1 < 2.3 and 299 < d0 < 300 and 310 < d1 < 311
+    assert gauche.viewRange()[0] == pytest.approx(droite.viewRange()[0])
+    assert gauche.viewRange()[0][1] >= 3  # T va plus loin que p
+    assert gauche.sceneBoundingRect() == droite.sceneBoundingRect()
+    assert [c.getAxis(a).labelText for a in ("left", "right")] == ["p", "T"]
+    assert legende(f) == ["pt", "p (axe gauche)", "T (axe droit)"]
+
+    # Survol d'une courbe de droite : ses propres valeurs.
+    f.graphes._survoler(droite.mapViewToScene(QPointF(1, 310)))
+    assert "T = 310\n" in f.graphes._survol[2].toPlainText()
+    f.graphes._survoler(gauche.mapViewToScene(QPointF(0, 2)))
+    f.graphes._effacer_survol()
+
+    def etendues():
+        return [b - a for a, b in (gauche.viewRange()[1], droite.viewRange()[1])]
+
+    avant = etendues()
+    molette(f, c.getAxis("right").sceneBoundingRect().center())
+    apres = etendues()
+    assert apres[0] == pytest.approx(avant[0]) and apres[1] < avant[1]
+    r = gauche.sceneBoundingRect()  # la grille fait déborder le cadre de l'axe sur le graphe
+    molette(f, QPointF(r.left() - 15, r.center().y()))
+    assert etendues()[0] < apres[0] and etendues()[1] == pytest.approx(apres[1])
+    avant = etendues()
+    molette(f, gauche.sceneBoundingRect().center())  # dans le graphe : les deux ensemble
+    apres = etendues()
+    assert apres[0] / avant[0] == pytest.approx(apres[1] / avant[1]) and apres[0] < avant[0]
+    zoom = droite.viewRange()[1]
+    f.actualiser()
+    assert cadre(f).vb.droite.viewRange()[1] == pytest.approx(zoom)
+    f.graphes.vue_complete()
+    QApplication.processEvents()
+    assert cadre(f).vb.droite.viewRange()[1] == pytest.approx([d0, d1], abs=0.05)
+
+    # Enregistré avec le graphe, repris en modification.
+    f.creer_config("A")
+    f.enregistrer_graphe()
+    f.ajouter_serie(["p"])
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert f._config().graphes[0].droite == ["T"]
+    contenu = json.loads((f.dossier.dossier / "post_csv_configurations.json").read_text())
+    assert ["droite" in g for g in contenu["A"]["graphes"]] == [True, False]
+    choisir_graphes(f, *(g.nom for g in f._config().graphes))  # avec un graphe à un seul axe
+    QApplication.processEvents()
+    cadres = [k.vb.sceneBoundingRect() for k in f.graphes._cadres.values()]
+    assert cadres[0].width() == pytest.approx(cadres[1].width(), abs=1)
+    assert not f.graphes.image().isNull()
+    choisir_graphes(f, "p, T")
+    f._modifier_graphe()
+    assert f.graphe_compose().droite == ["T"] and "T" in f.bouton_droite.text()
+    f.mettre_a_droite("p")  # tout à droite : un seul axe suffit
+    assert cadre(f).vb.droite is None and len(f.graphes._courbes[next(iter(f.graphes._courbes))]) == 2
+
+
+def test_axe_x_commun_couvre_tous_les_cadres(fenetre):
+    f = fenetre
+    (f.dossier.dossier / "long.csv").write_text("t,P\n0,1\n9,2\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, "a.csv", "long.csv")
+    composer(f, "", TEMPS, "P")
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(PAR_FICHIER))
+    for _ in range(2):  # y compris après une relecture
+        QApplication.processEvents()
+        assert [c.vb.viewRange()[0][1] >= 9 for c in f.graphes._cadres.values()] == [True, True]
+        f.actualiser()
+    # Un tracé fait sans attendre l'affichage du précédent garde aussi l'étendue complète.
+    f.graphes.tracer([], [], {})
+    f._tracer()
+    f._tracer()
+    QApplication.processEvents()
+    assert cadre(f).vb.viewRange()[0][1] >= 9
+    assert cadre(f).vb.autoRangeEnabled()[0]
+    # Zoomer un cadre à la souris zoome aussi l'autre, et ce zoom est gardé.
+    premier, second = f.graphes._cadres.values()
+    molette(f, second.vb.sceneBoundingRect().center())
+    zoom = second.vb.viewRange()[0]
+    assert zoom[1] < 9 and premier.vb.viewRange()[0] == pytest.approx(zoom, abs=0.05)
+    f.actualiser()
+    QApplication.processEvents()
+    assert cadre(f).vb.viewRange()[0] == pytest.approx(zoom, abs=0.05)
+    f.graphes.vue_complete()
+    QApplication.processEvents()
+    assert cadre(f).vb.viewRange()[0][1] >= 9
+    cocher(f.liste_fichiers, "a.csv")  # l'étendue suivie par un autre cadre n'est pas un zoom
+    QApplication.processEvents()
+    assert cadre(f).vb.viewRange()[0][1] < 3

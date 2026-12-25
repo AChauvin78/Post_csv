@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -340,6 +341,7 @@ class FenetrePrincipale(QMainWindow):
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._compares: list[str] = []  # groupes comparés, une famille de couleurs chacun
         self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
+        self._droite: set[str] = set()  # capteurs de « Composer » lus sur l'axe de droite
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
         ecran = QApplication.primaryScreen().availableSize()
@@ -515,6 +517,16 @@ class FenetrePrincipale(QMainWindow):
         affichage = ligne(self.disposition_graphes, self.points)
         affichage.setStretch(0, 1)
 
+        self.bouton_droite = QPushButton()
+        self.bouton_droite.setToolTip(
+            "Capteurs à lire sur un second axe Y, à droite, avec sa propre échelle : "
+            "par exemple une température avec une pression"
+        )
+        self.bouton_droite.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._menu_droite = QMenu(self.bouton_droite)
+        self._menu_droite.aboutToShow.connect(self._remplir_menu_droite)
+        self.bouton_droite.setMenu(self._menu_droite)
+
         self.nom_graphe = QLineEdit()
         self.destination = QComboBox(toolTip="Configuration qui recevra le graphe")
         self.bouton_ajouter = QPushButton("Ajouter")
@@ -539,6 +551,7 @@ class FenetrePrincipale(QMainWindow):
             self.axe_x,
             QLabel("Axe Y"),
             self.liste_y,
+            self.bouton_droite,
             affichage,
             QLabel("Nom du graphe"),
             self.nom_graphe,
@@ -918,6 +931,8 @@ class FenetrePrincipale(QMainWindow):
         self._maj_navigation()
         compose = self.graphe_compose()
         self.nom_graphe.setPlaceholderText(self._nom_par_defaut(compose))
+        self.bouton_droite.setText("Axe Y de droite : " + (", ".join(compose.droite) or "aucun"))
+        self.bouton_droite.setEnabled(len(compose.y) > 1)
         self.bouton_ajouter.setEnabled(modifiable and bool(compose.y))
         self.bouton_remplacer.setEnabled(bool(compose.y))
         self.bouton_remplacer.setVisible(self._graphe_modifie is not None)
@@ -1156,7 +1171,8 @@ class FenetrePrincipale(QMainWindow):
         self.liste_graphes.clear()
         for g in self._config().graphes if self._config() else []:
             element = QListWidgetItem(g.nom)
-            element.setToolTip(f"{', '.join(g.y)}\nen fonction de {g.x}")
+            droite = f"\naxe de droite : {', '.join(g.droite)}" if g.droite else ""
+            element.setToolTip(f"{', '.join(g.y)}\nen fonction de {g.x}{droite}")
             self.liste_graphes.addItem(element)
             if g.nom in choisis:
                 self.liste_graphes.setCurrentItem(element, QItemSelectionModel.SelectionFlag.Select)
@@ -1247,7 +1263,25 @@ class FenetrePrincipale(QMainWindow):
             y=self.liste_y.coches(),
             disposition=self.disposition_graphes.currentData(),
             points=self.points.isChecked(),
+            droite=[c for c in self.liste_y.coches() if c in self._droite],
         )
+
+    def _remplir_menu_droite(self) -> None:
+        self._menu_droite.clear()
+        for capteur in self.liste_y.coches():
+            action = self._menu_droite.addAction(capteur.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(capteur in self._droite)
+            action.toggled.connect(lambda oui, c=capteur: self.mettre_a_droite(c, oui))
+
+    def mettre_a_droite(self, capteur: str, oui: bool = True) -> None:
+        """Lit ce capteur sur l'axe de droite. Il faut alors une figure commune."""
+        self._droite = self._droite | {capteur} if oui else self._droite - {capteur}
+        if oui and self.disposition_graphes.currentData() == PAR_CAPTEUR:
+            self.disposition_graphes.blockSignals(True)
+            self.disposition_graphes.setCurrentIndex(self.disposition_graphes.findData(SUPERPOSE))
+            self.disposition_graphes.blockSignals(False)
+        self._tracer()
 
     @staticmethod
     def _nom_par_defaut(graphe: Graphe) -> str:
@@ -1262,6 +1296,7 @@ class FenetrePrincipale(QMainWindow):
         capteurs = self.dossier.capteurs
         self.nom_graphe.setText(graphe.nom)
         self.liste_y.remplir(capteurs, graphe.y)
+        self._droite = set(graphe.droite)
         for widget in (self.axe_x, self.disposition_graphes, self.points):
             widget.blockSignals(True)
         self.axe_x.clear()
