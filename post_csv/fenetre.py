@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -50,11 +50,14 @@ from .configurations import (
 from .donnees import TEMPS, DossierCsv
 from .graphes import ZoneGraphes
 from .reperes import EXTREMITE, FIXE, Limite, instant
+from .style import ROUGE
 
 PERIODE_AUTO_MS = 2000
 CONFIG_AUTO = "Tous les capteurs selon le temps"  # toujours proposée, jamais enregistrée
 NOUVELLE_CONFIG = "Nouvelle configuration…"
 TAILLE_EXPORT = (1280, 720)  # format 16/9 d'une diapositive
+GROUPE, FICHIER = "groupe", "fichier"
+AUCUN_ROUGE = ("", "")
 SANS_DONNEES = Qt.ItemDataRole.UserRole  # graphe sans capteur dans les fichiers cochés
 
 
@@ -63,23 +66,27 @@ def nom_de_fichier(texte: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texte)[:100].strip(" .") or "sans nom"
 
 
+def liste_cherchable(infobulle: str) -> QComboBox:
+    """Liste déroulante dans laquelle on peut taper pour chercher."""
+    liste = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
+    liste.setToolTip(infobulle)
+    liste.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+    liste.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+    liste.lineEdit().editingFinished.connect(lambda: valider_saisie(liste))
+    return liste
+
+
 def choix_axe_x() -> QComboBox:
-    """Liste de capteurs dans laquelle on peut taper pour chercher."""
-    axe = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
-    axe.setToolTip("Temps ou n'importe quel capteur. On peut taper pour chercher.")
-    axe.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-    axe.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-    axe.lineEdit().editingFinished.connect(lambda: valider_axe_x(axe))
-    return axe
+    return liste_cherchable("Temps ou n'importe quel capteur. On peut taper pour chercher.")
 
 
-def valider_axe_x(axe: QComboBox) -> None:
+def valider_saisie(liste: QComboBox) -> None:
     """Accepte un nom tapé au clavier, sinon revient au choix précédent."""
-    index = axe.findText(axe.currentText())
+    index = liste.findText(liste.currentText())
     if index >= 0:
-        axe.setCurrentIndex(index)
+        liste.setCurrentIndex(index)
     else:
-        axe.setEditText(axe.itemText(axe.currentIndex()))
+        liste.setEditText(liste.itemText(liste.currentIndex()))
 
 
 def ligne(*widgets: QWidget) -> QHBoxLayout:
@@ -147,15 +154,15 @@ class ListeACocher(QWidget):
         self.liste.blockSignals(False)
         self._filtrer()
 
-    def annoter(self, remarques: dict[str, str]) -> None:
-        """Grise les éléments cités et affiche la remarque en infobulle."""
+    def annoter(self, remarques: dict[str, str], rouges: Iterable[str] = ()) -> None:
+        """Grise les éléments cités, remarque en infobulle, et écrit les autres choisis en rouge."""
         self.liste.blockSignals(True)
         for e in self._elements():
             remarque = remarques.get(e.text(), "")
             e.setToolTip(remarque or e.text())
+            couleur = QColor(ROUGE) if e.text() in rouges else None
             e.setData(
-                Qt.ItemDataRole.ForegroundRole,
-                Qt.GlobalColor.gray if remarque else None,
+                Qt.ItemDataRole.ForegroundRole, Qt.GlobalColor.gray if remarque else couleur
             )
         self.liste.blockSignals(False)
 
@@ -330,6 +337,7 @@ class FenetrePrincipale(QMainWindow):
         self.groupes: Groupes | None = None
         self._dernier_groupe = ""  # proposé pour une mise à jour
         self._compares: list[str] = []  # groupes comparés, une couleur chacun
+        self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
         ecran = QApplication.primaryScreen().availableSize()
@@ -384,6 +392,20 @@ class FenetrePrincipale(QMainWindow):
         )
         groupes = ligne(self.choix_groupe, self.bouton_comparer)
         groupes.setStretch(0, 1)
+        self.liste_fichiers.liste.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.liste_fichiers.liste.customContextMenuRequested.connect(self._menu_fichier)
+        self.choix_rouge = liste_cherchable(
+            "Tracer ce fichier ou ce groupe en rouge, devant les autres. On peut taper pour "
+            "chercher, ou faire un clic droit sur un fichier de la liste."
+        )
+        self.choix_rouge.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.choix_rouge.currentIndexChanged.connect(
+            lambda _: self.mettre_en_rouge(*(self.choix_rouge.currentData() or AUCUN_ROUGE))
+        )
+        rouge = ligne(QLabel("Mettre en rouge"), self.choix_rouge)
+        rouge.setStretch(1, 1)
         self.bouton_groupe = QPushButton("Enregistrer le groupe…")
         self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
         self.bouton_groupe.clicked.connect(self._demander_groupe)
@@ -399,6 +421,7 @@ class FenetrePrincipale(QMainWindow):
             fichiers,
             groupes,
             self.liste_fichiers,
+            rouge,
             ligne(self.bouton_groupe, self.bouton_supprimer_groupe),
         )
         fichiers.layout().setContentsMargins(0, 4, 0, 0)
@@ -620,7 +643,8 @@ class FenetrePrincipale(QMainWindow):
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
 
-        fichiers, compares = self._derniers_fichiers()
+        fichiers, compares, rouge = self._derniers_fichiers()
+        self._rouge = tuple(rouge)
         self._compares = [g for g in compares if self.groupes and g in self.groupes]
         self.liste_fichiers.remplir(dossier.fichiers, fichiers)
         self.debut.proposer(dossier.reperes)
@@ -652,15 +676,16 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(self, "Enregistrement impossible", str(e))
             return []
 
-    def _derniers_fichiers(self) -> tuple[list[str], list[str]]:
-        """Fichiers cochés et groupes comparés à la fermeture, si c'était dans ce dossier."""
+    def _derniers_fichiers(self) -> tuple[list[str], list[str], list[str]]:
+        """Fichiers cochés, groupes comparés et choix en rouge à la fermeture dans ce dossier."""
         try:
             dossier, fichiers, *suite = json.loads(self.reglages.value("fichiers", ""))
         except (TypeError, ValueError):
-            return [], []
+            return [], [], AUCUN_ROUGE
         if dossier != str(self.dossier.dossier):
-            return [], []
-        return fichiers, suite[0] if suite else []
+            return [], [], AUCUN_ROUGE
+        compares = suite[0] if suite else []
+        return fichiers, compares, suite[1] if len(suite) > 1 else AUCUN_ROUGE
 
     def _proposer_origines(self, reperes: Iterable[str]) -> None:
         """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
@@ -747,6 +772,7 @@ class FenetrePrincipale(QMainWindow):
     def _habillage(self) -> dict:
         """Ce qui change l'aspect des graphes sans changer leur liste."""
         origine = self.origine.currentData()
+        genre, nom = self._rouge
         groupes = {}
         for g in self._compares:
             for f in self.groupes[g]:
@@ -755,15 +781,19 @@ class FenetrePrincipale(QMainWindow):
             "limites": (self.debut.valeur(), self.fin.valeur(), origine),
             "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
             "groupes": groupes or None,
+            "rouges": self._fichiers_rouges(),
+            "nom_rouge": nom if genre == GROUPE else nom.rsplit(".", 1)[0],
         }
 
     def _tracer(self) -> None:
         graphes = self._graphes_a_tracer()
         fichiers = self.liste_fichiers.coches()
         donnees, sans_repere = {}, []
+        self._remplir_rouge(fichiers)
         if self.dossier:
             self.reglages.setValue(
-                "fichiers", json.dumps([str(self.dossier.dossier), fichiers, self._compares])
+                "fichiers",
+                json.dumps([str(self.dossier.dossier), fichiers, self._compares, self._rouge]),
             )
             self.reglages.setValue("origine", self.origine.currentData())
         if self.dossier and fichiers:
@@ -811,7 +841,8 @@ class FenetrePrincipale(QMainWindow):
         if not self.dossier:
             return
         self.liste_fichiers.annoter(
-            {f: f"Lecture impossible : {e}" for f, e in self.dossier.erreurs.items()}
+            {f: f"Lecture impossible : {e}" for f, e in self.dossier.erreurs.items()},
+            self._fichiers_rouges(),
         )
         choisis = [self.dossier.capteurs_par_fichier[f] for f in fichiers]
         absents = {
@@ -957,6 +988,63 @@ class FenetrePrincipale(QMainWindow):
                 "Groupe incomplet",
                 "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables),
             )
+
+    def _remplir_rouge(self, fichiers: list[str]) -> None:
+        """Propose les fichiers cochés et les groupes qui en contiennent une partie."""
+        coches = set(fichiers)
+        choix = [("Aucun", AUCUN_ROUGE)]
+        if len(coches) > 1:
+            for g in self.groupes.noms if self.groupes else []:
+                if 0 < len(coches & set(self.groupes[g])) < len(coches):
+                    choix.append((f"Groupe {g}", (GROUPE, g)))
+            choix += [(f, (FICHIER, f)) for f in fichiers]
+        if self._rouge not in [c for _, c in choix]:
+            choix.append((f"{self._rouge[1]} (sans effet ici)", self._rouge))
+        liste = self.choix_rouge
+        liste.blockSignals(True)
+        if [liste.itemText(i) for i in range(liste.count())] != [t for t, _ in choix]:
+            liste.clear()
+            for texte, valeur in choix:
+                liste.addItem(texte, valeur)
+        liste.setCurrentIndex([c for _, c in choix].index(self._rouge))
+        liste.setEnabled(len(choix) > 1)
+        liste.blockSignals(False)
+
+    def _fichiers_rouges(self) -> frozenset[str]:
+        """Fichiers cochés à tracer en rouge ; aucun s'il ne reste rien à quoi les comparer."""
+        genre, nom = self._rouge
+        coches = set(self.liste_fichiers.coches())
+        if genre == GROUPE:
+            choisis = set(self.groupes[nom]) if self.groupes and nom in self.groupes else set()
+        else:
+            choisis = {nom}
+        rouges = coches & choisis
+        return frozenset(rouges if rouges != coches else ())
+
+    def mettre_en_rouge(self, genre: str = "", nom: str = "") -> None:
+        """Met en avant un fichier ou un groupe, ou rien sans argument."""
+        self._rouge = (genre, nom)
+        self._tracer()
+
+    def _menu_fichier(self, position) -> None:
+        liste = self.liste_fichiers.liste
+        element = liste.itemAt(position)
+        if element:
+            menu = QMenu(liste)
+            deja = self._rouge == (FICHIER, element.text())
+            action = menu.addAction("Ne plus mettre en rouge" if deja else "Mettre en rouge")
+            if menu.exec(liste.viewport().mapToGlobal(position)) is action:
+                self._basculer_rouge(element)
+
+    def _basculer_rouge(self, element: QListWidgetItem) -> None:
+        if self._rouge == (FICHIER, element.text()):
+            self.mettre_en_rouge()
+            return
+        self._rouge = (FICHIER, element.text())
+        if element.checkState() == Qt.CheckState.Checked:
+            self._tracer()
+        else:
+            element.setCheckState(Qt.CheckState.Checked)  # retrace aussi
 
     def _demander_groupe(self) -> None:
         noms = self.groupes.noms

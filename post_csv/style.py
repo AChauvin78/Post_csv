@@ -1,8 +1,9 @@
 """Couleurs, types de trait et apparence générale."""
 
+from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+import numpy as np
 from PySide6.QtGui import QColor, QPalette
 
 ENCRE = "#191919"
@@ -10,17 +11,59 @@ ENCRE_CLAIRE = "#666666"
 FOND = "#ffffff"
 COULEUR_AUTRES = "#9a9a9a"  # fichiers hors des groupes comparés
 
-# Ordre choisi pour rester lisible en cas de daltonisme (couleurs voisines bien distinctes).
-COULEURS = [
-    "#257de0", "#f47230", "#00b894", "#f2a600",
-    "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
-]  # fmt: skip
-TRAITS = [
-    Qt.PenStyle.SolidLine,
-    Qt.PenStyle.DashLine,
-    Qt.PenStyle.DotLine,
-    Qt.PenStyle.DashDotLine,
-]
+ROUGE = "#e60000"  # réservé à l'essai ou au groupe mis en avant
+
+# Premières couleurs, choisies à la main. Les suivantes sont calculées par `couleur`.
+COULEURS = ["#257de0", "#e09600", "#00b894", "#6a4ce2", "#ee7fac", "#008a17"]
+# Le type de trait distingue seulement les capteurs : longueurs trait, vide, trait, vide…
+TRAITS = [None, [5, 3], [1.5, 2], [5, 2, 1.5, 2], [12, 3], [12, 3, 1.5, 3]]
+
+
+def _oklab(rvb: np.ndarray) -> np.ndarray:
+    """Espace où la distance entre deux couleurs suit la différence perçue par l'œil."""
+    lineaire = np.where(rvb <= 0.04045, rvb / 12.92, ((rvb + 0.055) / 1.055) ** 2.4)
+    cones = lineaire @ np.array([
+        [0.4122214708, 0.2119034982, 0.0883024619],
+        [0.5363325363, 0.6806995451, 0.2817188376],
+        [0.0514459929, 0.1073969566, 0.6299787005],
+    ])  # fmt: skip
+    return np.cbrt(cones) @ np.array([
+        [0.2104542553, 1.9779984951, 0.0259040371],
+        [0.7936177850, -2.4285922050, 0.7827717662],
+        [-0.0040720468, 0.4505937099, -0.8086757660],
+    ])  # fmt: skip
+
+
+def _lire(couleurs: list[str]) -> np.ndarray:
+    return np.array([[int(c[i : i + 2], 16) for i in (1, 3, 5)] for c in couleurs]) / 255
+
+
+@cache
+def _palette() -> list[str]:
+    """Couleurs toutes différentes, chacune la plus éloignée possible des précédentes.
+
+    Le rouge, le gris et les teintes trop pâles pour un fond blanc sont écartés.
+    """
+    niveaux = np.arange(0, 256, 15)
+    rvb = np.stack(np.meshgrid(niveaux, niveaux, niveaux, indexing="ij"), -1).reshape(-1, 3)
+    lab = _oklab(rvb / 255)
+    clarte, saturation = lab[:, 0], np.hypot(lab[:, 1], lab[:, 2])
+    loin_du_rouge = np.linalg.norm(lab - _oklab(_lire([ROUGE])), axis=1) > 0.2
+    garder = (clarte > 0.3) & (clarte < 0.82) & (saturation > 0.06) & loin_du_rouge
+    rvb, lab = rvb[garder], lab[garder]
+    choisies = list(COULEURS)
+    ecarts = np.linalg.norm(lab[:, None] - _oklab(_lire(choisies)), axis=2).min(axis=1)
+    while ecarts.max() > 0:
+        i = int(ecarts.argmax())
+        choisies.append("#%02x%02x%02x" % tuple(rvb[i]))
+        ecarts = np.minimum(ecarts, np.linalg.norm(lab - lab[i], axis=1))
+    return choisies
+
+
+def couleur(numero: int) -> str:
+    """Couleur propre à ce numéro (plus de mille avant la première répétition)."""
+    palette = _palette()
+    return palette[numero % len(palette)]
 
 
 class Attribution:
@@ -41,12 +84,6 @@ class Attribution:
 
     def __getitem__(self, element) -> int:
         return self._numeros[element]
-
-
-def style_unique(numero: int) -> tuple[str, Qt.PenStyle]:
-    """Couleur, puis type de trait différent quand les couleurs sont épuisées."""
-    n = len(COULEURS)
-    return COULEURS[numero % n], TRAITS[(numero // n) % len(TRAITS)]
 
 
 def appliquer_style(app) -> None:

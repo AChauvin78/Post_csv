@@ -11,7 +11,7 @@ from pyqtgraph.graphicsItems.LegendItem import ItemSample
 
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
 from .donnees import TEMPS
-from .style import COULEUR_AUTRES, COULEURS, ENCRE, ENCRE_CLAIRE, FOND, TRAITS, Attribution, style_unique
+from .style import COULEUR_AUTRES, ENCRE, ENCRE_CLAIRE, FOND, ROUGE, TRAITS, Attribution, couleur
 
 pg.setConfigOptions(background=FOND, foreground=ENCRE_CLAIRE, antialias=True)
 
@@ -104,6 +104,7 @@ class Courbe:
     x_croissant: bool
     element: pg.GraphicsObject | None = None  # objet affiché dans le graphe
     epaisseur: int = 2
+    rouge: bool = False  # mise en avant demandée : devant les autres
 
     def grossir(self, facteur: float) -> None:
         """Les traits se mesurent en pixels réels : les adapter à la finesse de l'image."""
@@ -144,6 +145,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._survol = None
         self._en_avant: str | None = None  # fichier survolé
         self._groupes: dict[str, str] | None = None
+        self._rouges: frozenset[str] = frozenset()
+        self._nom_rouge = ""
         self._titre_temps = TEMPS
         self._proxy = pg.SignalProxy(
             self.scene().sigMouseMoved, rateLimit=40, slot=lambda args: self._survoler(args[0])
@@ -159,14 +162,18 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         limites=None,
         titre_temps: str = TEMPS,
         groupes: dict[str, str] | None = None,
+        rouges: frozenset[str] = frozenset(),
+        nom_rouge: str = "",
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
         `groupes` ({fichier: groupe}) donne une couleur par groupe au lieu d'une par fichier.
+        `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
         zooms = self._lire_zooms() if limites == self._limites else {}
         self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
+        self._rouges, self._nom_rouge = rouges, nom_rouge
         self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
         self._numeros_fichiers.mettre_a_jour(fichiers)
         self._effacer_survol()
@@ -255,7 +262,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 continue
             croissant = graphe.x == TEMPS and bool(np.all(np.diff(x) >= 0))
             cle = {PAR_CAPTEUR: capteur, PAR_FICHIER: fichier}.get(graphe.disposition, "")
-            groupes.setdefault(cle, []).append(Courbe(fichier, capteur, x, y, croissant))
+            groupes.setdefault(cle, []).append(
+                Courbe(fichier, capteur, x, y, croissant, rouge=fichier in self._rouges)
+            )
         return groupes, manquants
 
     def _ajouter_graphe(
@@ -273,7 +282,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             titres = [graphe.nom] if rang == 0 and graphe.nom else []
             titres += [sous_cle] if par_fichier else []
             if titres:
-                cadre.setTitle(html.escape(" · ".join(titres)), color=ENCRE, size="10pt")
+                encre = ROUGE if par_fichier and courbes[0].rouge else ENCRE
+                cadre.setTitle(html.escape(" · ".join(titres)), color=encre, size="10pt")
 
             legende = cadre.addLegend(
                 offset=(-10, 10),
@@ -283,8 +293,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             )
             entrees: dict[str, list[Courbe]] = {}
             fin = sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN
-            for c in courbes:
+            rouges = [c for c in courbes if c.rouge and not par_fichier]
+            rouge_fin = sum(len(c.x) for c in rouges) > SEUIL_TRAIT_FIN
+            for c in sorted(courbes, key=lambda c: not c.rouge):  # le rouge en tête de légende
                 c.epaisseur = 1 if fin else 2
+                if c.rouge and rouges and not rouge_fin:
+                    c.epaisseur = 3
                 self._ajouter_courbe(cadre, c, graphe, nb)
                 self._ajuster_trait(c, self._finesse)
                 entrees.setdefault(self._nom(c, graphe), []).append(c)
@@ -321,30 +335,30 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             if len(self._cadres) > 1:
                 cadre.getAxis("left").setWidth(70)
 
-    def _style(self, c: Courbe, graphe: Graphe, nb_fichiers: int):
+    def _style(self, c: Courbe, graphe: Graphe, nb_fichiers: int) -> tuple[str, list | None]:
+        """Couleur du fichier ou du groupe, et type de trait du capteur s'il y en a plusieurs."""
         nf = self._numeros_fichiers[c.fichier]
         nc = self._numeros_capteurs[graphe.nom][c.capteur]
-        if self._groupes and graphe.disposition != PAR_FICHIER:
+        if graphe.disposition == PAR_FICHIER or (nb_fichiers == 1 and len(graphe.y) > 1):
+            return couleur(nc), None  # un seul fichier dans le cadre : une couleur par capteur
+        plusieurs = graphe.disposition != PAR_CAPTEUR and len(graphe.y) > 1
+        trait = TRAITS[nc % len(TRAITS)] if plusieurs else None
+        if c.rouge:
+            return ROUGE, trait
+        if self._groupes:
             groupe = self._groupes.get(c.fichier)
-            couleur, trait = COULEUR_AUTRES, TRAITS[0]
-            if groupe:
-                couleur, trait = style_unique(self._numeros_groupes[groupe])
-            plusieurs = graphe.disposition != PAR_CAPTEUR and len(graphe.y) > 1
-            return couleur, TRAITS[nc % len(TRAITS)] if plusieurs else trait
-        if graphe.disposition == PAR_CAPTEUR:
-            return style_unique(nf)
-        if graphe.disposition == PAR_FICHIER or nb_fichiers == 1:
-            return style_unique(nc)
-        if len(graphe.y) == 1:
-            return style_unique(nf)
-        if nf < len(COULEURS) and nc < len(TRAITS):
-            return COULEURS[nf], TRAITS[nc]  # couleur = fichier, trait = capteur
-        return style_unique(self._numeros_couples[graphe.nom][c.fichier, c.capteur])
+            return couleur(self._numeros_groupes[groupe]) if groupe else COULEUR_AUTRES, trait
+        if plusieurs and (graphe.points or len(graphe.y) > len(TRAITS)):
+            # Le trait ne suffit pas à distinguer les capteurs : une couleur par courbe.
+            return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
+        return couleur(nf), trait
 
     def _nom(self, c: Courbe, graphe: Graphe) -> str:
         fichier = c.fichier.rsplit(".", 1)[0]
         if self._groupes:
             fichier = self._groupes.get(c.fichier, "Autres fichiers")
+        if c.rouge:
+            fichier = self._nom_rouge
         if graphe.disposition == PAR_FICHIER:
             return c.capteur
         if graphe.disposition == PAR_CAPTEUR or len(graphe.y) == 1:
@@ -355,19 +369,28 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         """Même épaisseur apparente à l'écran, agrandi ou non par Windows, et dans une image."""
         points = isinstance(c.element, NuagePoints)
         if devant:
-            c.grossir(finesse * (1.5 if points else 3 / c.epaisseur))
+            c.grossir(finesse * (1.5 if points else max(3, c.epaisseur + 1) / c.epaisseur))
             return
         rapide = c.epaisseur == 1 and not points
         c.grossir(1 if rapide else finesse)
 
+    @staticmethod
+    def _plan(c: Courbe) -> int:
+        """Ordre d'affichage : le rouge devant, sous la courbe survolée."""
+        return 5 if c.rouge else 0
+
     def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int) -> None:
-        couleur, trait = self._style(c, graphe, nb)
+        teinte, trait = self._style(c, graphe, nb)
         if graphe.points:
-            c.element = NuagePoints(c.x, c.y, couleur)
+            c.element = NuagePoints(c.x, c.y, teinte)
+            c.element.setZValue(self._plan(c))
             cadre.addItem(c.element)
             return
-        stylo = pg.mkPen(couleur, width=c.epaisseur, style=trait)
+        stylo = pg.mkPen(teinte, width=c.epaisseur, dash=trait)
         c.element = cadre.plot(c.x, c.y, connect="finite", pen=stylo)
+        c.element.setZValue(self._plan(c))
+        if c.rouge and trait is None:
+            c.element.curve.setSegmentedLineMode("on")  # trait épais bien plus rapide à dessiner
         if c.x_croissant:
             # Affichage fluide des gros fichiers, sans perdre les pics.
             c.element.setClipToView(True)
@@ -421,9 +444,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             estomper = estomper and any(c.fichier == fichier for c in courbes)
             for c in courbes:
                 devant = c.fichier == fichier
-                c.element.setOpacity(0.2 if estomper and not devant else 1)
+                c.element.setOpacity(0.2 if estomper and not devant and not c.rouge else 1)
                 if devant or c.fichier == ancien:
-                    c.element.setZValue(10 if devant else 0)
+                    c.element.setZValue(10 if devant else self._plan(c))
                     self._ajuster_trait(c, self._finesse, devant)
 
     def _montrer_plus_proche(self, cadre, nom_x: str, courbes: list[Courbe], position):

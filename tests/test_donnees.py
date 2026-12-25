@@ -6,7 +6,7 @@ import pytest
 from post_csv.configurations import NOM_FICHIER, Configuration, Configurations, Graphe
 from post_csv.donnees import TEMPS, DossierCsv, charger_csv
 from post_csv.reperes import Limite, instant, lire_repere
-from post_csv.style import Attribution
+from post_csv.style import ROUGE, Attribution, couleur
 
 
 def ecrire(chemin, texte, encodage="utf-8"):
@@ -147,3 +147,9 @@ def test_couleurs_stables():
     assert (a["f2"], a["f3"]) == (1, 2)
     a.mettre_a_jour(["f0", "f2", "f3"])
     assert a["f0"] == 0
+
+
+def test_couleurs_sans_repetition_ni_rouge():
+    teintes = [couleur(i) for i in range(200)]
+    assert len(set(teintes)) == 200
+    assert ROUGE not in teintes

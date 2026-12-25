@@ -44,6 +44,12 @@ Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les es
 
 - **Comparer…** : afficher plusieurs groupes ensemble, par exemple la machine 1 et la machine 2, avec une couleur par groupe. Un clic dans la légende masque tout un groupe. Un fichier présent dans deux groupes prend la couleur du premier. Pour revenir à une couleur par fichier, choisir un seul groupe dans la liste.
 
+### Mettre un essai ou une machine en rouge
+
+« Mettre en rouge », sous la liste des fichiers, trace un fichier ou un groupe en rouge devant les autres, pour le comparer à toute la famille. Un clic droit sur un fichier fait la même chose. Le rouge est réservé à cet usage et se retrouve dans les images copiées et exportées. Exemple : cocher tous les fichiers, puis choisir le groupe de la machine 1.
+
+Seuls les fichiers cochés et les groupes qui en contiennent une partie sont proposés : si tout était en rouge, il n'y aurait plus rien à comparer.
+
 ### Configurations de graphes
 
 - **Nouvelle…** crée une configuration vide, **Dupliquer…** reprend les graphes de celle affichée.
@@ -81,6 +87,7 @@ Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec u
 ### Lire les graphes
 
 - **Zoom** : molette pour zoomer, glisser pour déplacer, clic droit + glisser pour étirer un axe. « Vue complète » annule le zoom.
+- **Couleurs** : chaque fichier a sa propre couleur, sans répétition. Le type de trait (plein, tirets, points…) distingue seulement les capteurs, quand il y en a plusieurs sur le même graphe. Avec un seul fichier, ou un graphe par fichier, c'est la couleur qui distingue les capteurs.
 - **Lire une valeur** : passer la souris près d'une courbe. Elle s'épaissit et passe au premier plan, avec le nom de son fichier. Au-delà de 6 courbes, les autres s'estompent.
 - **Masquer une courbe** : cliquer sur son trait dans la légende. La légende peut être déplacée.
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.

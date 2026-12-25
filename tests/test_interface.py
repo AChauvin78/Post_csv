@@ -16,7 +16,7 @@ from post_csv.donnees import TEMPS
 from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
 from post_csv.graphes import NuagePoints
 from post_csv.reperes import Limite
-from post_csv.style import COULEUR_AUTRES, COULEURS
+from post_csv.style import COULEUR_AUTRES, COULEURS, ROUGE
 
 
 @pytest.fixture
@@ -627,3 +627,95 @@ def test_survol_met_la_courbe_en_avant(fenetre):
     toutes = [c for cs in f.graphes._courbes.values() for c in cs]
     assert {c.element.opacity() for c in toutes} == {1}
     assert len({c.element.opts["pen"].widthF() for c in toutes}) == 1
+
+
+def aspects(f):
+    """{(fichier, capteur): (couleur, type de trait)} des courbes affichées."""
+    return {
+        (c.fichier, c.capteur): (
+            c.element.opts["pen"].color().name(),
+            tuple(c.element.opts["pen"].dashPattern()),
+        )
+        for cs in f.graphes._courbes.values()
+        for c in cs
+    }
+
+
+def ajouter_essais(f, nb):
+    noms = [f"e{i:02d}.csv" for i in range(nb)]
+    for i, nom in enumerate(noms):
+        (f.dossier.dossier / nom).write_text(f"t,P,Q\n0,{i},{i}\n1,{i},{i + 1}\n2,{i},{i}\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, *noms)
+    return noms
+
+
+def test_couleur_par_fichier_et_trait_par_capteur(fenetre):
+    f = fenetre
+    ajouter_essais(f, 45)
+    composer(f, "", TEMPS, "P")
+    styles = list(aspects(f).values())
+    assert len({c for c, _ in styles}) == 45 and ROUGE not in {c for c, _ in styles}
+    assert {t for _, t in styles} == {()}  # un seul capteur : trait plein
+
+    composer(f, "", TEMPS, "P", "Q")
+    assert {t for _, t in aspects(f).values()} == {()}  # un graphe par capteur
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
+    a = aspects(f)
+    assert a["e40.csv", "P"][0] == a["e40.csv", "Q"][0] != a["e39.csv", "P"][0]
+    assert {t for (_, c), (_, t) in a.items() if c == "P"} == {()}
+    assert len({t for (_, c), (_, t) in a.items() if c == "Q"} - {()}) == 1
+    f.points.setChecked(True)  # pas de trait : une couleur par courbe
+    assert len({c for c, _ in aspects(f).values()}) == 90
+
+
+def test_mettre_en_rouge(fenetre, tmp_path):
+    f = fenetre
+    noms = ajouter_essais(f, 8)
+    composer(f, "", TEMPS, "P")
+    avant = aspects(f)
+
+    def rouges():
+        return [c for (c, _), (teinte, _) in aspects(f).items() if teinte == ROUGE]
+
+    f.choix_rouge.setCurrentIndex(f.choix_rouge.findText("e03.csv"))
+    assert rouges() == ["e03.csv"]
+    assert all(aspects(f)[k] == avant[k] for k in avant if k[0] != "e03.csv")
+    cs = next(iter(f.graphes._courbes.values()))
+    assert max(cs, key=lambda c: c.element.zValue()).fichier == "e03.csv"
+    assert cadre(f).legend.items[0][1].text == "e03"  # en tête de légende
+    # Survoler une autre courbe n'estompe pas la rouge, qui reste ensuite devant.
+    QApplication.processEvents()
+    f.graphes._survoler(cadre(f).vb.mapViewToScene(QPointF(1, 6)))
+    assert [c.element.opacity() for c in cs if c.fichier in ("e03.csv", "e05.csv")] == [1, 0.2]
+    image = f.graphes.image()  # la copie garde le rouge
+    teintes = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(image.height())}
+    assert ROUGE in teintes
+    assert max(cs, key=lambda c: c.element.zValue()).fichier == "e03.csv"
+
+    # Un groupe entier, y compris pendant une comparaison.
+    cocher(f.liste_fichiers, *noms[:3])
+    f.enregistrer_groupe("M1")
+    assert "sans effet" in f.choix_rouge.currentText() and rouges() == []
+    cocher(f.liste_fichiers, *noms[3:])
+    f.enregistrer_groupe("M2")
+    assert rouges() == ["e03.csv"]
+    f.comparer(["M1", "M2"])
+    assert [t.text for _, t in cadre(f).legend.items] == ["e03", "M1", "M2"]
+    f.choix_rouge.setCurrentIndex(f.choix_rouge.findText("Groupe M1"))
+    assert rouges() == noms[:3]
+    assert [t.text for _, t in cadre(f).legend.items] == ["M1", "M2"]
+
+    # Retrouvé à la réouverture ; sans effet si tout serait rouge.
+    f.ouvrir_dossier(f.dossier.dossier)
+    f.onglets.setCurrentIndex(1)
+    composer(f, "", TEMPS, "P")
+    assert rouges() == noms[:3]
+    f.comparer(["M1"])
+    assert rouges() == []
+
+    # Clic droit sur un fichier non coché : il est ajouté.
+    f._basculer_rouge(f.liste_fichiers.liste.item(f.dossier.fichiers.index("e07.csv")))
+    assert "e07.csv" in f.liste_fichiers.coches() and rouges() == ["e07.csv"]
+    f._basculer_rouge(f.liste_fichiers.liste.item(f.dossier.fichiers.index("e07.csv")))
+    assert rouges() == [] and f.choix_rouge.currentText() == "Aucun"
