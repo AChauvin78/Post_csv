@@ -137,6 +137,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._restaurer_zooms(zooms)
         return list(dict.fromkeys(manquants))
 
+    @property
+    def vide(self) -> bool:
+        return not self._cadres
+
     def _grouper(self, graphe: Graphe, fichiers: list[str], donnees):
         """Répartit les courbes par cadre."""
         groupes: dict[str, list[Courbe]] = {}

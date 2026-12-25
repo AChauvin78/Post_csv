@@ -52,9 +52,12 @@ Une configuration créée ou enregistrée pendant qu'un groupe est choisi reste 
 
 Cocher d'autres fichiers ou changer les limites ne modifie pas la configuration, sauf en cliquant sur « Enregistrer ». « Garder ces fichiers en changeant de configuration » permet d'appliquer les graphes d'une autre configuration aux fichiers déjà cochés.
 
-### Créer les graphes simples d'un coup
+### Tracer tous les capteurs d'un coup
 
-« Créer un graphe par capteur… » ajoute à la configuration un graphe en fonction du temps pour chaque capteur des fichiers cochés, avec ces fichiers superposés. Tous les capteurs sont cochés au départ : décocher ceux qui ne servent pas, au besoin avec le filtre. Les capteurs qui ont déjà leur graphe ne sont pas proposés, donc on peut recommencer après l'arrivée de nouveaux capteurs.
+- **« Tous les capteurs selon le temps »** : cette configuration est toujours proposée, sans rien créer. Elle contient un graphe temporel pour chaque capteur du dossier et s'applique aux fichiers déjà cochés. Elle ne se modifie pas : la dupliquer pour en faire une version à soi.
+- **« Créer un graphe par capteur… »** : ajoute à la configuration un graphe par capteur, avec le même axe X. Choisir le temps, ou un capteur comme la vitesse de rotation pour tracer tous les autres en fonction d'elle. Tous les capteurs sont cochés au départ, et ceux qui ont déjà leur graphe ne sont pas proposés.
+
+Un capteur peut manquer dans certains CSV : les fichiers qui l'ont sont tracés, et le bas de la fenêtre signale les autres. Un graphe grisé n'a aucune donnée dans les fichiers cochés, et le défilement le saute.
 
 ### Ajouter un graphe : onglet « Composer un graphe »
 

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE
 from post_csv.donnees import TEMPS
-from post_csv.fenetre import FenetrePrincipale
+from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
 from post_csv.graphes import NuagePoints
 from post_csv.reperes import Limite
 
@@ -196,7 +196,7 @@ def test_actualiser_garde_selection_et_zoom(fenetre):
 
 def test_defiler_les_graphes(fenetre):
     f = fenetre
-    cocher(f.liste_fichiers, "a.csv")
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
     f.creer_config("A")
     for y in ("P", "Q", "R"):
         f._nouveau_graphe()
@@ -325,3 +325,86 @@ def test_un_graphe_par_capteur(fenetre, monkeypatch):
     cocher(f.liste_fichiers, "a.csv", "b.csv")
     f.bouton_par_capteur.click()
     assert proposes[-1] == ["R"]  # seulement ce qui manque
+
+
+def test_serie_selon_un_capteur(fenetre, monkeypatch):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.creer_config("A")
+    f.onglets.setCurrentIndex(0)
+
+    def accepter(dialogue):
+        dialogue.axe_x.setCurrentIndex(dialogue.axe_x.findText("Q"))
+        assert dialogue.liste.coches() == ["P", "R"]  # pas Q en fonction de lui-même
+        return True
+
+    monkeypatch.setattr("post_csv.fenetre.ChoixCapteurs.exec", accepter)
+    f.bouton_par_capteur.click()
+    assert [(g.nom, g.x, g.y, g.points) for g in f._config().graphes] == [
+        ("P / Q", "Q", ["P"], True), ("R / Q", "Q", ["R"], True),
+    ]  # fmt: skip
+    # Q n'existe que dans a.csv, R que dans b.csv.
+    assert courbes(f) == {"P": [([10, 20, 30], [1, 2, 3])]}
+    choisir_graphes(f, "R / Q")
+    assert courbes(f) == {} and not f.message_vide.isHidden()
+
+
+def test_configuration_automatique(fenetre):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    assert f.choix_config.currentText() == CONFIG_AUTO  # aucune configuration enregistrée
+    assert not f.bouton_memoriser.isEnabled() and not f.bouton_retirer.isEnabled()
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    vus = [courbes(f)]
+    while f.bouton_suivant.isEnabled():
+        f.bouton_suivant.click()
+        vus.append(courbes(f))
+    t = [0, 1, 2]
+    assert vus == [
+        {"P": [(t, [1, 2, 3]), (t, [4, 5, 6])]},
+        {"Q": [(t, [10, 20, 30])]},
+        {"R": [(t, [1, 2, 3])]},
+    ]
+
+    # Un nouveau capteur apparaît tout seul, un capteur sans données est sauté.
+    (f.dossier.dossier / "c.csv").write_text("t,S\n0,7\n1,8\n")
+    f.actualiser()
+    assert f.liste_graphes.count() == 4
+    cocher(f.liste_fichiers, "a.csv", "c.csv")
+    choisir_graphes(f, "Q")
+    f.bouton_suivant.click()
+    assert courbes(f) == {"S": [([0, 1], [7, 8])]}
+
+    f.creer_config("Copie", f._config().graphes)
+    assert len(f._config_enregistree().graphes) == 4
+    f.choix_config.setCurrentText(CONFIG_AUTO)
+    assert f.liste_fichiers.coches() == ["a.csv", "c.csv"]
+
+
+def test_csv_incomplets_sans_plantage(fenetre):
+    f = fenetre
+    d = f.dossier.dossier
+    (d / "vide.csv").write_text("")
+    (d / "titres.csv").write_text("t,P,Q\n")
+    (d / "texte.csv").write_text("t,P,Q\n0,abc,\n1,,x\n")
+    (d / "temps_seul.csv").write_text("t\n0\n1\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, *f.dossier.fichiers)
+    f.creer_config("Tout")
+    f.ajouter_serie(["P", "Q", "R"])
+    f.ajouter_serie(["P", "R"], "Q", True)
+    f.ajouter_serie(["P", "Q"], "R")
+    f.onglets.setCurrentIndex(0)
+    for i in range(f.liste_graphes.count()):
+        f.liste_graphes.clearSelection()
+        f.liste_graphes.item(i).setSelected(True)
+        f.grab()
+    f.liste_graphes.selectAll()
+    f.grab()
+    assert {k: len(v) for k, v in courbes(f).items()}["P"] >= 1
+    f.onglets.setCurrentIndex(1)
+    composer(f, "", TEMPS, "P", "Q", "R")
+    for i in range(f.disposition_graphes.count()):
+        f.disposition_graphes.setCurrentIndex(i)
+        f.grab()
+        assert sum(len(v) for v in courbes(f).values()) == 4  # a/P, a/Q, b/P, b/R

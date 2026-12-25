@@ -48,6 +48,27 @@ from .graphes import ZoneGraphes
 from .reperes import EXTREMITE, FIXE, Limite, instant
 
 PERIODE_AUTO_MS = 2000
+CONFIG_AUTO = "Tous les capteurs selon le temps"  # toujours proposée, jamais enregistrée
+SANS_DONNEES = Qt.ItemDataRole.UserRole  # graphe sans capteur dans les fichiers cochés
+
+
+def choix_axe_x() -> QComboBox:
+    """Liste de capteurs dans laquelle on peut taper pour chercher."""
+    axe = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
+    axe.setToolTip("Temps ou n'importe quel capteur. On peut taper pour chercher.")
+    axe.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+    axe.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+    axe.lineEdit().editingFinished.connect(lambda: valider_axe_x(axe))
+    return axe
+
+
+def valider_axe_x(axe: QComboBox) -> None:
+    """Accepte un nom tapé au clavier, sinon revient au choix précédent."""
+    index = axe.findText(axe.currentText())
+    if index >= 0:
+        axe.setCurrentIndex(index)
+    else:
+        axe.setEditText(axe.itemText(axe.currentIndex()))
 
 
 def ligne(*widgets: QWidget) -> QHBoxLayout:
@@ -200,19 +221,23 @@ class ChoixLimite(QWidget):
 
 
 class ChoixCapteurs(QDialog):
-    """Capteurs pour lesquels créer un graphe, tous cochés au départ."""
+    """Série de graphes à créer : un axe X commun et un graphe par capteur coché."""
 
-    def __init__(self, parent: QWidget, capteurs: list[str]):
+    def __init__(self, parent: QWidget, capteurs: list[str], graphes: list[Graphe]):
         super().__init__(parent)
+        self._capteurs, self._graphes = capteurs, graphes
         self.setWindowTitle("Un graphe par capteur")
-        self.resize(420, 520)
+        self.resize(420, 560)
         explication = QLabel(
-            "Crée un graphe en fonction du temps pour chaque capteur coché, "
-            "avec tous les fichiers de la configuration superposés."
+            "Crée un graphe pour chaque capteur coché, avec tous les fichiers superposés. "
+            "Les graphes que la configuration contient déjà ne sont pas proposés."
         )
         explication.setWordWrap(True)
+        self.axe_x = choix_axe_x()
+        self.axe_x.addItems([TEMPS, *capteurs])
+        self.axe_x.currentIndexChanged.connect(self._changer_x)
+        self.points = QCheckBox("Points", toolTip="Tracer des points au lieu de lignes")
         self.liste = ListeACocher("Filtrer les capteurs")
-        self.liste.remplir(capteurs, capteurs)
         self.liste.modifiee.connect(self._compter)
         boutons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -221,7 +246,22 @@ class ChoixCapteurs(QDialog):
         boutons.rejected.connect(self.reject)
         self.creer = boutons.button(QDialogButtonBox.StandardButton.Ok)
         boutons.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
-        colonne(self, explication, self.liste, boutons)
+        axe = ligne(self.axe_x, self.points)
+        axe.setStretch(0, 1)
+        colonne(
+            self, explication, QLabel("Axe X"), axe, QLabel("Capteurs en Y"), self.liste, boutons
+        )
+        self._changer_x()
+
+    def x(self) -> str:
+        return self.axe_x.itemText(self.axe_x.currentIndex())
+
+    def _changer_x(self) -> None:
+        x = self.x()
+        deja = {g.y[0] for g in self._graphes if g.x == x and len(g.y) == 1}
+        proposes = [c for c in self._capteurs if c != x and c not in deja]
+        self.liste.remplir(proposes, proposes)
+        self.points.setChecked(x != TEMPS)  # capteur contre capteur : plus lisible en points
         self._compter()
 
     def _compter(self) -> None:
@@ -345,9 +385,9 @@ class FenetrePrincipale(QMainWindow):
         ajouter.clicked.connect(self._nouveau_graphe)
         self.bouton_par_capteur = QPushButton("Créer un graphe par capteur…")
         self.bouton_par_capteur.setToolTip(
-            "Créer d'un coup le graphe de chaque capteur en fonction du temps"
+            "Créer d'un coup le graphe de chaque capteur selon le temps ou un autre capteur"
         )
-        self.bouton_par_capteur.clicked.connect(self._creer_graphes_simples)
+        self.bouton_par_capteur.clicked.connect(self._creer_serie)
         self.bouton_modifier = QPushButton("Modifier…")
         self.bouton_modifier.clicked.connect(self._modifier_graphe)
         self.bouton_retirer = QPushButton("Retirer")
@@ -366,12 +406,8 @@ class FenetrePrincipale(QMainWindow):
         )
 
     def _creer_onglet_composer(self) -> QWidget:
-        self.axe_x = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
-        self.axe_x.setToolTip("Temps ou n'importe quel capteur. On peut taper pour chercher.")
-        self.axe_x.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-        self.axe_x.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.axe_x = choix_axe_x()
         self.axe_x.currentIndexChanged.connect(self._tracer)
-        self.axe_x.lineEdit().editingFinished.connect(self._valider_axe_x)
         self.liste_y = ListeACocher("Filtrer les capteurs")
         self.liste_y.modifiee.connect(self._tracer)
 
@@ -508,6 +544,9 @@ class FenetrePrincipale(QMainWindow):
         self.debut.proposer(self.dossier.reperes)
         self.fin.proposer(self.dossier.reperes)
         self._composer(self.graphe_compose(), self._graphe_modifie)
+        nom = self.choix_config.currentText()
+        self._remplir_configs(nom)
+        self._remplir_graphes([e.text() for e in self.liste_graphes.selectedItems()])
         self._tracer()
 
     def _actualiser_si_besoin(self) -> None:
@@ -558,7 +597,7 @@ class FenetrePrincipale(QMainWindow):
         self._annoter_listes(fichiers)
         self._maj_boutons()
 
-        pret = bool(fichiers and graphes)
+        pret = bool(fichiers and graphes) and not self.graphes.vide
         self.defilement.setVisible(pret)
         self.message_vide.setVisible(not pret)
         self.message_vide.setText(self._consigne(fichiers))
@@ -578,7 +617,9 @@ class FenetrePrincipale(QMainWindow):
             return "Cette configuration est vide : créez un graphe par capteur, ou composez-en un avec « Ajouter… »."
         elif not self.liste_graphes.selectedItems():
             return "Choisissez un ou plusieurs graphes dans la liste."
-        return "Cochez un ou plusieurs fichiers." if not fichiers else ""
+        if not fichiers:
+            return "Cochez un ou plusieurs fichiers, ou choisissez un groupe."
+        return "Aucune donnée à tracer pour ces capteurs dans les fichiers cochés."
 
     def _annoter_listes(self, fichiers: list[str]) -> None:
         if not self.dossier:
@@ -593,6 +634,17 @@ class FenetrePrincipale(QMainWindow):
             if choisis and not any(c in capteurs for capteurs in choisis)
         }
         self.liste_y.annoter(absents)
+        config = self._config()
+        self.liste_graphes.blockSignals(True)
+        for i, g in enumerate(config.graphes if config else []):
+            vide = bool(choisis) and not any(
+                (g.x == TEMPS or g.x in capteurs) and any(y in capteurs for y in g.y)
+                for capteurs in choisis
+            )
+            element = self.liste_graphes.item(i)
+            element.setData(SANS_DONNEES, vide)
+            element.setData(Qt.ItemDataRole.ForegroundRole, Qt.GlobalColor.gray if vide else None)
+        self.liste_graphes.blockSignals(False)
 
     def _afficher_etat(self, sans_repere: list[str], manquants: list[str]) -> None:
         def resume(elements: list[str]) -> str:
@@ -614,16 +666,16 @@ class FenetrePrincipale(QMainWindow):
         )
 
     def _maj_boutons(self) -> None:
-        config, modifiable = self._config(), self.configurations is not None
+        config, modifiable = self._config_enregistree(), self.configurations is not None
         nb = len(self.liste_graphes.selectedItems())
         self.bouton_memoriser.setEnabled(config is not None)
-        self.bouton_dupliquer.setEnabled(config is not None)
+        self.bouton_dupliquer.setEnabled(modifiable and self._config() is not None)
         self.bouton_supprimer_config.setEnabled(config is not None)
-        self.bouton_modifier.setEnabled(nb == 1)
+        self.bouton_modifier.setEnabled(config is not None and nb == 1)
         self.bouton_par_capteur.setEnabled(
             modifiable and bool(self.dossier.capteurs)
         )
-        self.bouton_retirer.setEnabled(nb > 0)
+        self.bouton_retirer.setEnabled(config is not None and nb > 0)
         self._maj_groupes()
         self._maj_navigation()
         compose = self.graphe_compose()
@@ -635,13 +687,14 @@ class FenetrePrincipale(QMainWindow):
     # ------------------------------------------------------------- défilement
 
     def _voisin(self, sens: int) -> int | None:
-        """Ligne du graphe suivant (1) ou précédent (-1), None au bout de la liste."""
+        """Ligne du graphe suivant (1) ou précédent (-1) qui a des données, None s'il n'y en a pas."""
         lignes = [i.row() for i in self.liste_graphes.selectedIndexes()]
-        if lignes:
-            cible = max(lignes) + 1 if sens > 0 else min(lignes) - 1
+        nb = self.liste_graphes.count()
+        if sens > 0:
+            candidats = range(max(lignes, default=-1) + 1, nb)
         else:
-            cible = 0 if sens > 0 else -1
-        return cible if 0 <= cible < self.liste_graphes.count() else None
+            candidats = range(min(lignes, default=0) - 1, -1, -1)
+        return next((i for i in candidats if not self.liste_graphes.item(i).data(SANS_DONNEES)), None)
 
     def _defiler(self, sens: int) -> None:
         cible = self._voisin(sens)
@@ -753,19 +806,28 @@ class FenetrePrincipale(QMainWindow):
 
     # --------------------------------------------------------- configurations
 
-    def _config(self) -> Configuration | None:
+    def _config_enregistree(self) -> Configuration | None:
         nom = self.choix_config.currentText()
         if self.configurations and nom in self.configurations:
             return self.configurations[nom]
         return None
+
+    def _config(self) -> Configuration | None:
+        """Configuration affichée : enregistrée, ou celle construite avec tous les capteurs."""
+        config = self._config_enregistree()
+        if config is None and self.choix_config.currentText() == CONFIG_AUTO:
+            return Configuration([Graphe(c, y=[c]) for c in self.dossier.capteurs])
+        return config
 
     def _remplir_configs(self, choisie: str) -> None:
         noms = self.configurations.noms if self.configurations else []
         self.choix_config.blockSignals(True)
         self.choix_config.clear()
         self.choix_config.addItems(noms)
-        index = max(0, self.choix_config.findText(choisie)) if noms else -1
-        self.choix_config.setCurrentIndex(index)
+        if self.dossier.capteurs and CONFIG_AUTO not in noms:
+            self.choix_config.addItem(CONFIG_AUTO)
+        index = max(0, self.choix_config.findText(choisie))
+        self.choix_config.setCurrentIndex(index if self.choix_config.count() else -1)
         self.choix_config.blockSignals(False)
 
     def _remplir_graphes(self, choisis: Iterable[str]) -> None:
@@ -788,6 +850,7 @@ class FenetrePrincipale(QMainWindow):
         fichiers = []
         if config:
             self.reglages.setValue("configuration", self.choix_config.currentText())
+        if self._config_enregistree():  # la configuration automatique garde la sélection
             self.debut.definir(config.debut)
             self.fin.definir(config.fin)
             if not self.garder_fichiers.isChecked():
@@ -815,7 +878,7 @@ class FenetrePrincipale(QMainWindow):
         nom = nom.strip()
         if not valide or not nom:
             return False
-        if nom in self.configurations:
+        if nom in self.configurations or nom == CONFIG_AUTO:
             QMessageBox.warning(self, "Nom déjà utilisé", f"« {nom} » existe déjà.")
             return False
         return self.creer_config(nom, graphes)
@@ -900,14 +963,6 @@ class FenetrePrincipale(QMainWindow):
         for widget in (self.axe_x, self.disposition_graphes, self.points):
             widget.blockSignals(False)
 
-    def _valider_axe_x(self) -> None:
-        """Accepte un nom tapé au clavier, sinon revient au choix précédent."""
-        index = self.axe_x.findText(self.axe_x.currentText())
-        if index >= 0:
-            self.axe_x.setCurrentIndex(index)
-        else:
-            self.axe_x.setEditText(self.axe_x.itemText(self.axe_x.currentIndex()))
-
     def _nouveau_graphe(self) -> None:
         if self.dossier:
             self._composer(Graphe())
@@ -915,7 +970,7 @@ class FenetrePrincipale(QMainWindow):
 
     def _modifier_graphe(self) -> None:
         lignes = self.liste_graphes.selectedIndexes()
-        if len(lignes) != 1:
+        if len(lignes) != 1 or not self._config_enregistree():
             return
         graphe = self._config().graphes[lignes[0].row()]
         absents = [c for c in (graphe.x, *graphe.y) if c not in (TEMPS, *self.dossier.capteurs)]
@@ -932,7 +987,7 @@ class FenetrePrincipale(QMainWindow):
 
     def enregistrer_graphe(self, remplacer: bool = False) -> None:
         """Ajoute le graphe composé à la configuration, ou remplace celui qu'on modifie."""
-        if not self._config() and not self._demander_nouvelle_config():
+        if not self._config_enregistree() and not self._demander_nouvelle_config():
             return
         config = self._config()
         graphe = self.graphe_compose()
@@ -955,40 +1010,33 @@ class FenetrePrincipale(QMainWindow):
             self._remplir_graphes([graphe.nom])
             self.onglets.setCurrentIndex(0)
 
-    def _capteurs_sans_graphe(self) -> list[str]:
-        """Capteurs des fichiers cochés qui n'ont pas encore leur graphe temporel simple."""
-        par_fichier = self.dossier.capteurs_par_fichier
+    def _capteurs_disponibles(self) -> list[str]:
+        """Capteurs présents dans au moins un des fichiers cochés (ou du dossier si aucun)."""
         fichiers = self.liste_fichiers.coches() or self.dossier.fichiers
-        presents = {c for f in fichiers for c in par_fichier[f]}
-        deja = {g.y[0] for g in self._config().graphes if g.x == TEMPS and len(g.y) == 1}
-        return [c for c in self.dossier.capteurs if c in presents - deja]
+        presents = {c for f in fichiers for c in self.dossier.capteurs_par_fichier[f]}
+        return [c for c in self.dossier.capteurs if c in presents]
 
-    def _creer_graphes_simples(self) -> None:
-        if not self._config() and not self._demander_nouvelle_config():
+    def _creer_serie(self) -> None:
+        if not self._config_enregistree() and not self._demander_nouvelle_config():
             return
-        capteurs = self._capteurs_sans_graphe()
-        if not capteurs:
-            QMessageBox.information(
-                self,
-                "Un graphe par capteur",
-                "Chaque capteur des fichiers cochés a déjà son graphe en fonction du temps.",
-            )
-            return
-        choix = ChoixCapteurs(self, capteurs)
+        choix = ChoixCapteurs(self, self._capteurs_disponibles(), self._config().graphes)
         if choix.exec():
-            self.ajouter_graphes_simples(choix.liste.coches())
+            self.ajouter_serie(choix.liste.coches(), choix.x(), choix.points.isChecked())
 
-    def ajouter_graphes_simples(self, capteurs: list[str]) -> None:
-        """Ajoute à la configuration un graphe « capteur en fonction du temps » par capteur."""
+    def ajouter_serie(self, capteurs: list[str], x: str = TEMPS, points: bool = False) -> None:
+        """Ajoute à la configuration un graphe par capteur, tous en fonction de x."""
         config = self._config()
         noms = {g.nom for g in config.graphes}
         nouveaux = []
         for capteur in capteurs:
-            nom, n = capteur, 2
+            graphe = Graphe(x=x, y=[capteur], points=points)
+            base = nom = self._nom_par_defaut(graphe)
+            n = 2
             while nom in noms:
-                nom, n = f"{capteur} ({n})", n + 1
+                nom, n = f"{base} ({n})", n + 1
+            graphe.nom = nom
             noms.add(nom)
-            nouveaux.append(Graphe(nom, y=[capteur]))
+            nouveaux.append(graphe)
         graphes = [*config.graphes, *nouveaux]
         if self._ecrire_config(self.choix_config.currentText(), replace(config, graphes=graphes)):
             self._remplir_graphes([g.nom for g in nouveaux[:1]])
