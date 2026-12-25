@@ -3,10 +3,21 @@
 from collections.abc import Iterable
 
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
+from .couleurs import (
+    ENCRE,
+    GRIS_BANDE,
+    ROUGE,
+    SANS,
+    SYMBOLES,
+    TRAITS,
+    TRAITS_NOMMES,
+    couleur,
+    gris,
+    nuance,
+)
 from .courbes import Aspect, Courbe
 from .donnees import TEMPS
 from .legende import Entree
-from .style import ENCRE, ROUGE, SANS, SYMBOLES, TRAITS, TRAITS_NOMMES, couleur, gris, nuance
 from .vues import VueDroite
 
 CAPTEUR, FICHIER, COUPLE = "capteur", "fichier", "couple"  # sens de la couleur dans un graphe
@@ -17,7 +28,6 @@ AUTRES = "Autres fichiers"  # hors des groupes comparés
 SEUL = "\0"  # devant le nom d'un fichier comparé seul, pour ne pas le confondre avec un groupe
 BANDE = "\1"  # devant le nom d'un groupe, à la place d'un fichier : sa bande de référence
 BANDE_SEULE, BANDE_ET_COURBES = "seule", "avec"  # essais du groupe masqués, ou pâles derrière
-GRIS_BANDE = "#404040"  # sur des essais de toutes les couleurs
 
 
 def sans_extension(fichier: str) -> str:

@@ -13,7 +13,7 @@ import time
 import pytest
 
 import post_csv  # noqa: F401  (à importer avant PySide6)
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
 from pilotage import cocher
@@ -82,6 +82,8 @@ def fenetre(tmp_path):
     app.processEvents()
     yield f
     f.close()
+    f.deleteLater()  # sinon les fenêtres des tests précédents ralentissent les suivants
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture

@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .style import ROUGE, habiller, icone
+from .couleurs import ROUGE
+from .theme import habiller, neutre, poser_icone, visible
 
 
 def liste_cherchable(infobulle: str) -> QComboBox:
@@ -125,9 +126,9 @@ class ListeACocher(QWidget):
         for e in self._elements():
             remarque = remarques.get(e.text(), "")
             e.setToolTip(remarque or e.text())
-            couleur = QColor(ROUGE) if e.text() in rouges else None
+            couleur = visible(ROUGE) if e.text() in rouges else None
             e.setData(
-                Qt.ItemDataRole.ForegroundRole, Qt.GlobalColor.gray if remarque else couleur
+                Qt.ItemDataRole.ForegroundRole, neutre("encre_inactive") if remarque else couleur
             )
         self.liste.blockSignals(False)
 
@@ -157,7 +158,8 @@ class BoutonMenu(QPushButton):
         self.setMenu(menu)
 
     def ajouter(self, texte: str, nom_icone: str, action, aide: str = "") -> QAction:
-        ajoutee = self.menu().addAction(icone(nom_icone), texte)
+        ajoutee = self.menu().addAction(texte)
+        poser_icone(ajoutee, nom_icone)
         ajoutee.setToolTip(aide)
         ajoutee.triggered.connect(lambda: action())
         return ajoutee
@@ -175,7 +177,7 @@ def ouvrir(fenetre) -> int:
 
 
 def carte(*contenu) -> QFrame:
-    """Cadre blanc aux coins arrondis."""
+    """Cadre aux coins arrondis."""
     cadre = QFrame()
     cadre.setObjectName("carte")
     colonne(cadre, *contenu)

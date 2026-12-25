@@ -22,6 +22,7 @@ from ..configurations import CapteursCalcules, Configurations, Graphe, Groupes, 
 from ..donnees import TEMPS, DossierCsv
 from ..edition import EditionCourbes
 from ..reperes import Limite
+from ..theme import appliquer_theme
 from ..widgets import ouvrir
 from .affichage import Affichage
 from .choix_configurations import ChoixConfigurations
@@ -434,6 +435,14 @@ class FenetrePrincipale(
         self._tracer()
 
     # --------------------------------------------------------------------- divers
+
+    def changer_theme(self, sombre: bool) -> None:
+        """Passe en clair ou en sombre, sans rien changer à ce qui est affiché."""
+        appliquer_theme(QApplication.instance(), sombre)
+        self.reglages.setValue("theme", "sombre" if sombre else "clair")
+        self._nommer_theme()
+        self.graphes.recolorer()
+        self._annoter_listes(self.liste_fichiers.coches())
 
     def _confirmer(self, question: str) -> bool:
         reponse = QMessageBox.question(self, "Confirmation", question)

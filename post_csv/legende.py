@@ -7,13 +7,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from .style import ENCRE, SYMBOLES
+from .couleurs import ENCRE, SYMBOLES
+from .theme import neutre, visible
 
 LIGNE_MIN, LIGNE_MAX = 15, 20  # hauteur d'une ligne, en pixels
 SYMBOLE = 24  # largeur réservée au trait ou à la pastille
 MARGE = 8
 NOM_MAX = 230  # au-delà, le milieu du nom est coupé
-MASQUE = "#b0b0b0"
 OPACITE_ZONE = 0.25  # bande de référence
 
 
@@ -89,13 +89,13 @@ def dessiner(peintre: QPainter, entrees: list[Entree], cadre: QRectF, h: float, 
     for i, e in enumerate(entrees):
         ligne = QRectF(cadre.x() + MARGE, cadre.y() + MARGE + i * h, cadre.width() - 2 * MARGE, h)
         if e in survol:
-            peintre.fillRect(ligne.adjusted(-4, 0, 4, 0), QColor("#e4ebf5"))
-        couleur = QColor(e.couleur if e.visible else MASQUE)
+            peintre.fillRect(ligne.adjusted(-4, 0, 4, 0), neutre("survol_legende"))
+        couleur = visible(e.couleur) if e.visible else neutre("masque")
         decalage = 0 if e.titre else SYMBOLE
         if not e.titre:
             dessiner_symbole(peintre, e, ligne, couleur)
         peintre.setFont(police(e.titre))
-        peintre.setPen(couleur if e.titre or not e.visible else QColor(ENCRE))
+        peintre.setPen(couleur if e.titre or not e.visible else neutre("encre"))
         texte = QFontMetricsF(peintre.font()).elidedText(
             e.nom, Qt.TextElideMode.ElideMiddle, ligne.width() - decalage
         )
@@ -141,7 +141,7 @@ class Legende(QWidget):
 
     def paintEvent(self, _) -> None:
         peintre = QPainter(self)
-        peintre.fillRect(self.rect(), Qt.GlobalColor.white)
+        peintre.fillRect(self.rect(), neutre("fond"))
         survol = [e for e in self.entrees if self._fichier and e.fichier == self._fichier]
         h = hauteur_ligne(len(self.entrees), self.height())
         dessiner(peintre, self.entrees, QRectF(self.rect()), h, survol)

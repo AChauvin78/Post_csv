@@ -7,9 +7,9 @@ from PySide6.QtWidgets import QApplication
 
 from ..calculs import VALEURS, rassembler, valeurs_cles
 from ..configurations import PAR_ESSAI, PAR_GROUPE, Histogramme
+from ..couleurs import ROUGE, nuance
 from ..habillage import AUTRES, sans_extension
 from ..histogramme import Ligne
-from ..style import ROUGE, nuance
 from ..tableau import tableau
 from .commun import GROUPE
 

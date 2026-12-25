@@ -1,7 +1,7 @@
 """Zone de tracé : un ou plusieurs graphes interactifs."""
 
 import html
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import numpy as np
 import pyqtgraph as pg
@@ -10,14 +10,15 @@ from PySide6.QtGui import QCursor, QFont, QImage, QPainter
 
 from .calculs import bande
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
+from .couleurs import ENCRE, ROUGE, Attribution
 from .courbes import Courbe, NuagePoints, Trait, ZoneBande, preparer
 from .donnees import TEMPS
 from .habillage import AUTRES, BANDE, BANDE_SEULE, CAPTEUR, SEUL, Habillage
 from .legende import LIGNE_MIN, MARGE, Legende, dessiner, hauteur_ligne, largeur_colonne
-from .style import ENCRE, ENCRE_CLAIRE, FOND, ROUGE, Attribution
+from .theme import en_clair, est_sombre, neutre, visible
 from .vues import Vue, VueDroite
 
-pg.setConfigOptions(background=FOND, foreground=ENCRE_CLAIRE, antialias=True)
+pg.setConfigOptions(antialias=True)
 
 RAYON_SURVOL = 25  # pixels
 HAUTEUR_MIN = 190  # pixels par cadre
@@ -43,6 +44,8 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
         super().__init__()
         # Un cadre est repéré par (nom du graphe, axe X, disposition, capteur ou fichier).
         self._cadres: dict[tuple, pg.PlotItem] = {}
+        self._teintes: list[Callable[[], None]] = []  # à refaire quand le thème change
+        self.setBackground(neutre("fond"))
         self._courbes: dict[tuple, list[Courbe]] = {}
         self._graphes: dict[str, Graphe] = {}
         self._fichiers: list[str] = []
@@ -103,7 +106,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
         self._graphes = {g.nom: g for g in graphes}
         self._oublier_souris()
         self.clear()
-        self._cadres, self._courbes = {}, {}
+        self._cadres, self._courbes, self._teintes = {}, {}, []
         manquants, a_placer = [], []
         for graphe in graphes:
             nom = graphe.nom
@@ -124,6 +127,19 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
             if cle in self._cadres and self._cadres[cle].vb.droite:
                 self._cadres[cle].vb.droite.setYRange(*plage, padding=0)
         return list(dict.fromkeys(manquants))
+
+    def _teinter(self, action: Callable[[], None]) -> None:
+        """Donne une couleur, maintenant et à chaque changement de thème."""
+        action()
+        self._teintes.append(action)
+
+    def recolorer(self) -> None:
+        """Reprend les couleurs du thème, sans rien retracer : le zoom ne bouge pas."""
+        self._effacer_survol()
+        self.setBackground(neutre("fond"))
+        for action in self._teintes:
+            action()
+        self.legende.update()
 
     def _oublier_souris(self) -> None:
         """pyqtgraph garde les objets survolés ou déplacés, que le nouveau tracé va supprimer."""
@@ -251,7 +267,11 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
             titres += [sous_cle] if par_fichier else []
             if titres:
                 encre = ROUGE if par_fichier and courbes[0].rouge else ENCRE
-                cadre.setTitle(html.escape(" · ".join(titres)), color=encre, size="10pt")
+                self._teinter(
+                    lambda cadre=cadre, texte=html.escape(" · ".join(titres)), encre=encre: (
+                        cadre.setTitle(texte, color=visible(encre), size="10pt")
+                    )
+                )
 
             fin = sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN
             rouges = [c for c in courbes if c.rouge and not par_fichier]
@@ -265,6 +285,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
                 c.rapide = c.epaisseur == 1
                 self._ajouter_courbe(cadre, c, graphe)
                 self._ajuster_trait(c, self._finesse)
+                self._teintes.append(c.recolorer)
 
     def _habiller(self, cadre: pg.PlotItem, graphe: Graphe, courbes: list[Courbe]) -> None:
         """Axes, titres et grille. L'axe de droite n'existe que s'il reste une courbe à gauche."""
@@ -294,17 +315,26 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
         for cote, titre in titres.items():
             axe = cadre.getAxis(cote)
             axe.enableAutoSIPrefix(False)  # garder les unités du fichier
-            axe.setTextPen(ENCRE_CLAIRE)
             # Place fixe d'un graphe à l'autre, sinon le titre peut chevaucher les graduations.
             axe.setStyle(autoReduceTextSpace=False)
-            encre = ENCRE
+            encre, chiffres = ENCRE, None  # chiffres : couleur des graduations si elle a un sens
             if droite and len(seuls.get(cote, ())) == 1 and self._sens_couleur(graphe) == CAPTEUR:
                 # La couleur désigne le capteur : l'axe prend celle de sa courbe.
                 sienne = next(c for c in courbes if c.capteur == seuls[cote][0])
                 encre = self._aspect(sienne, graphe).couleur
-                axe.setTextPen(encre)
-            if titre:
-                axe.setLabel(html.escape(titre), color=encre)
+                chiffres = encre
+            self._teinter(
+                lambda axe=axe, titre=html.escape(titre), encre=encre, chiffres=chiffres: (
+                    self._teinter_axe(axe, titre, encre, chiffres)
+                )
+            )
+
+    @staticmethod
+    def _teinter_axe(axe: pg.AxisItem, titre: str, encre: str, chiffres: str | None) -> None:
+        axe.setPen(neutre("encre_claire"))
+        axe.setTextPen(visible(chiffres) if chiffres else neutre("encre_claire"))
+        if titre:
+            axe.setLabel(titre, color=visible(encre).name())
 
     def _lier_axes(self) -> None:
         """Zoom commun pour les cadres de même axe X, et axes Y alignés."""
@@ -371,6 +401,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
 
     def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe) -> None:
         a = self._aspect(c, graphe)
+        c.couleur = a.couleur
         if c.bande:
             c.zone = ZoneBande(c.bande, a.couleur)
             c.zone.setZValue(-5)
@@ -387,7 +418,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
         if trait:
             facteur = self._allonger(c, cadre) * 2 / min(c.epaisseur, 3)
             trait = [v * facteur for v in trait]
-        stylo = pg.mkPen(a.couleur, width=c.epaisseur, dash=trait)
+        stylo = pg.mkPen(visible(a.couleur), width=c.epaisseur, dash=trait)
         c.element = Trait(c.x, c.y, connect="finite", pen=stylo)
         (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
         c.element.setZValue(self._plan(c))
@@ -515,16 +546,18 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
             titre = f"Moyenne de {c.bande.nombre[i]} essais sur {c.bande.essais}"
             titre += f"  ({nom})" if nom else ""
             valeur += f" ± {c.bande.ecart[i]:.3g}"
+        fond = neutre("fond")
+        fond.setAlpha(235)
         texte = pg.TextItem(
             f"{titre}\n{self._nommer(c.capteur)} = {valeur}\n{self._titre_x(nom_x)} = {x:.6g}",
-            color=ENCRE, fill=pg.mkBrush(255, 255, 255, 235), border=pg.mkPen("#c8c8c8"),
+            color=neutre("encre"), fill=fond, border=pg.mkPen(neutre("bord_bulle")),
             anchor=(1.05 if x > (x0 + x1) / 2 else -0.05, -0.1 if y > (y0 + y1) / 2 else 1.1),
         )  # fmt: skip
         texte.setFont(QFont("Segoe UI", 9))
         texte.setZValue(100)
         texte.setPos(x, y)
         repere = pg.ScatterPlotItem(
-            [x], [y], size=10, brush=pg.mkBrush(ENCRE), pen=pg.mkPen(FOND, width=2)
+            [x], [y], size=10, brush=neutre("encre"), pen=pg.mkPen(neutre("fond"), width=2)
         )
         repere.setZValue(99)
         for element in (repere, texte):
@@ -560,7 +593,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
     def liberer(self) -> None:
         """Ferme une zone qui n'a servi qu'à un export."""
         self.legende.remplir([])
-        self._cadres, self._courbes = {}, {}
+        self._cadres, self._courbes, self._teintes = {}, {}, []
         self._proxy.disconnect()
         self.close()
         self.deleteLater()
@@ -602,8 +635,21 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
         return dict.fromkeys(cle[0] for cle in self._cadres)
 
     def image(self, nom: str | None = None) -> QImage:
-        """Image des graphes affichés, ou d'un seul si son nom est donné, et de leur légende."""
+        """Image des graphes affichés, ou d'un seul si son nom est donné, et de leur légende.
+
+        Toujours sur fond blanc, même en mode sombre.
+        """
         self._effacer_survol()
+        if not est_sombre():
+            return self._dessiner_image(nom)
+        try:
+            with en_clair():
+                self.recolorer()
+                return self._dessiner_image(nom)
+        finally:
+            self.recolorer()
+
+    def _dessiner_image(self, nom: str | None) -> QImage:
         zone = QRectF(self.rect())
         if nom is not None:
             zone = QRectF()
@@ -622,7 +668,7 @@ class ZoneGraphes(Habillage, pg.GraphicsLayoutWidget):
             x, y, h_legende, taille = l, 0, h, QSize(l + sum(largeurs), h)
         image = QImage(taille * ECHELLE_IMAGE, QImage.Format.Format_RGB32)
         image.setDevicePixelRatio(ECHELLE_IMAGE)
-        image.fill(FOND)
+        image.fill(neutre("fond"))
         peintre = QPainter(image)
         courbes = [c for cs in self._courbes.values() for c in cs]
         for c in courbes:

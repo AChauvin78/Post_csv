@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 from .calculs import FONCTIONS, Formule, valeurs_cles
 from .configurations import CapteursCalcules
 from .donnees import TEMPS, DossierCsv
-from .style import ROUGE, habiller
+from .theme import habiller, visible
+from .couleurs import ROUGE
 from .widgets import ListeACocher, colonne, etirer, ligne, titre
 
 
@@ -163,7 +164,7 @@ class EditionCalcules(QDialog):
             texte, valable = self._essayer(formule), True
         except ValueError as e:
             texte, valable = "" if vide else f"À corriger : {e}.", False
-        self.etat.setStyleSheet("" if valable else f"color: {ROUGE};")
+        self.etat.setStyleSheet("" if valable else f"color: {visible(ROUGE).name()};")
         self.etat.setText(texte)
         self.bouton_enregistrer.setEnabled(valable)
 

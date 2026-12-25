@@ -21,8 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .couleurs import ENCRE, SANS, SYMBOLES, TRAITS_NOMMES, couleur
 from .legende import SYMBOLE, Entree, dessiner_symbole
-from .style import ENCRE, SANS, SYMBOLES, TRAITS_NOMMES, couleur
+from .theme import neutre, visible
 
 AUTOMATIQUE = "Automatique"
 NB_COULEURS = 7  # proposées directement, avant « Autre… »
@@ -66,10 +67,11 @@ class EditionCourbes(QDialog):
             pastille = QToolButton(checkable=True, toolTip=teinte)
             pastille.setFixedSize(22, 22)
             pastille.setStyleSheet(
-                f"QToolButton {{ background: {teinte}; border: 2px solid white; border-radius: 11px; }}"
-                f"QToolButton:hover {{ border-color: #c5ccd6; }}"
-                f"QToolButton:checked {{ border-color: {ENCRE}; }}"
-                "QToolButton:disabled { background: #dfe4eb; }"
+                f"QToolButton {{ background: {visible(teinte).name()}; border-radius: 11px;"
+                f" border: 2px solid {neutre('fond').name()}; }}"
+                f"QToolButton:hover {{ border-color: {neutre('poignee').name()}; }}"
+                f"QToolButton:checked {{ border-color: {neutre('encre').name()}; }}"
+                f"QToolButton:disabled {{ background: {neutre('plein_inactif').name()}; }}"
             )
             pastille.clicked.connect(lambda _, t=teinte: self.regler("couleur", t))
             self.pastilles[teinte] = pastille
@@ -171,7 +173,7 @@ class EditionCourbes(QDialog):
         image.fill(Qt.GlobalColor.transparent)
         peintre = QPainter(image)
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
-        dessiner_symbole(peintre, e, QRectF(2, 0, SYMBOLE, 18), QColor(e.couleur))
+        dessiner_symbole(peintre, e, QRectF(2, 0, SYMBOLE, 18), visible(e.couleur))
         peintre.end()
         # Même image une fois la ligne choisie, sinon Windows la teinte en bleu.
         icone = QIcon(image)

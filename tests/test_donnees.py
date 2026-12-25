@@ -6,7 +6,7 @@ import pytest
 from post_csv.configurations import NOM_FICHIER, Configuration, Configurations, Graphe
 from post_csv.donnees import TEMPS, DossierCsv, charger_csv
 from post_csv.reperes import Limite, instant, lire_repere
-from post_csv.style import ROUGE, Attribution, couleur, nuance
+from post_csv.couleurs import ROUGE, Attribution, couleur, nuance
 
 
 def ecrire(chemin, texte, encodage="utf-8"):

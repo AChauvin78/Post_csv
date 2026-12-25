@@ -27,8 +27,8 @@ from ..configurations import PAR_CAPTEUR, PAR_FICHIER, SUPERPOSE
 from ..graphes import ZoneGraphes
 from ..habillage import BANDE_ET_COURBES, BANDE_SEULE
 from ..histogramme import ZoneHistogrammes
-from ..style import habiller, icone
 from ..tableau import Tableau
+from ..theme import est_sombre, habiller, poser_icone
 from ..widgets import (
     BoutonMenu,
     ListeACocher,
@@ -58,6 +58,9 @@ class Panneaux:
         self.etiquette_dossier.setObjectName("titre")
         choisir = habiller(QPushButton("Choisir un dossier…"), "dossier")
         choisir.clicked.connect(self._choisir_dossier)
+        self.bouton_theme = QPushButton()
+        self.bouton_theme.clicked.connect(lambda: self.changer_theme(not est_sombre()))
+        self._nommer_theme()
         self.bouton_basculer = QPushButton()
         self.bouton_basculer.clicked.connect(self.basculer)
         barre = ligne(self.mode)
@@ -67,6 +70,8 @@ class Panneaux:
         barre.addWidget(self.etiquette_dossier)
         barre.addSpacing(6)
         barre.addWidget(choisir)
+        barre.addSpacing(2)
+        barre.addWidget(self.bouton_theme)
         barre.setContentsMargins(10, 6, 10, 0)
         return barre
 
@@ -439,6 +444,15 @@ class Panneaux:
         cadre.layout().setContentsMargins(4, 4, 4, 4)
         return cadre
 
+    def _nommer_theme(self) -> None:
+        """Le bouton montre le thème qu'il propose."""
+        poser_icone(self.bouton_theme, "soleil" if est_sombre() else "lune")
+        self.bouton_theme.setToolTip(
+            "Passer en mode clair"
+            if est_sombre()
+            else "Passer en mode sombre. Les images copiées et exportées restent sur fond blanc."
+        )
+
     def _nommer_selon_mode(self) -> None:
         """Mêmes boutons pour les graphes et les histogrammes, avec le mot qui convient."""
         mot = "histogramme" if self._histogramme else "graphe"
@@ -458,7 +472,7 @@ class Panneaux:
         )
         autre = "courbes" if self._histogramme else "histogramme"
         self.bouton_basculer.setText(f"Voir en {autre}")
-        self.bouton_basculer.setIcon(icone("courbes" if self._histogramme else "barres"))
+        poser_icone(self.bouton_basculer, "courbes" if self._histogramme else "barres")
         self.bouton_basculer.setToolTip(
             "Les mêmes capteurs et les mêmes fichiers, sur la même période. "
             "Recliquer ramène ici, sans rien changer aux configurations."

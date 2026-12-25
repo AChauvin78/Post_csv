@@ -10,8 +10,9 @@ from PySide6.QtWidgets import QToolTip, QWidget
 
 from .calculs import VALEURS, Cles
 from .configurations import PAR_GROUPE, Histogramme
+from .couleurs import ENCRE, ROUGE
 from .legende import police
-from .style import ENCRE, ENCRE_CLAIRE, FOND, ROUGE
+from .theme import en_clair, neutre, visible
 
 NOM_MAX = 260  # largeur au-delà de laquelle le milieu d'un nom est coupé
 PANNEAU_MIN = 250  # largeur d'un capteur
@@ -19,7 +20,6 @@ LIGNE_MIN, LIGNE_MAX = 17, 44
 NOM = 24  # hauteur du nom de l'histogramme
 TITRE, AXE, ESPACE = 26, 22, 14  # hauteurs au-dessus et au-dessous des barres d'un capteur
 MARGE = 10
-GRILLE = "#e6e9ee"
 ECHELLE_IMAGE = 2
 HAUTEUR_IMAGE_MAX = 32_000  # limite des images de Qt
 
@@ -152,16 +152,17 @@ class ZoneBarres(QWidget):
         bloc = TITRE + len(self.lignes) * h + AXE + ESPACE
         if self.titre:
             place = QRectF(MARGE, MARGE - 4, largeur - 2 * MARGE, NOM)
-            self._ecrire(peintre, place, self.titre, ENCRE, Qt.AlignmentFlag.AlignHCenter, True)
+            self._ecrire(peintre, place, self.titre, neutre("encre"), Qt.AlignmentFlag.AlignHCenter, True)
         for debut in range(0, len(self.capteurs), par_rangee):
             y0 = self._haut + debut // par_rangee * bloc + TITRE
             for i, ligne in enumerate(self.lignes):
                 y = y0 + i * h
                 if ligne is survol:
-                    peintre.fillRect(QRectF(MARGE - 4, y, largeur - 2 * MARGE + 8, h), QColor("#edf2f9"))
+                    peintre.fillRect(QRectF(MARGE - 4, y, largeur - 2 * MARGE + 8, h), neutre("survol_barre"))
+                colore = ligne.titre or ligne.couleur == ROUGE
                 self._ecrire(
                     peintre, QRectF(MARGE, y, noms - 10, h), ligne.nom,
-                    ligne.couleur if ligne.titre or ligne.couleur == ROUGE else ENCRE,
+                    visible(ligne.couleur) if colore else neutre("encre"),
                     Qt.AlignmentFlag.AlignLeft if ligne.titre else Qt.AlignmentFlag.AlignRight,
                     gras=ligne.titre,
                 )  # fmt: skip
@@ -170,16 +171,16 @@ class ZoneBarres(QWidget):
                 cadre = QRectF(x, y0, l_panneau - 12, len(self.lignes) * h)
                 self._dessiner_capteur(peintre, capteur, cadre, h)
         peintre.setFont(police())
-        peintre.setPen(QColor(ENCRE_CLAIRE))
+        peintre.setPen(neutre("encre_claire"))
         bas = self._haut + ceil(len(self.capteurs) / par_rangee) * bloc
         peintre.drawText(
             QRectF(MARGE, bas, largeur - 2 * MARGE, note), Qt.TextFlag.TextWordWrap, self.note
         )
 
     @staticmethod
-    def _ecrire(peintre, cadre: QRectF, texte: str, couleur: str, cote, gras: bool = False) -> None:
+    def _ecrire(peintre, cadre: QRectF, texte: str, couleur: QColor, cote, gras: bool = False) -> None:
         peintre.setFont(police(gras))
-        peintre.setPen(QColor(couleur))
+        peintre.setPen(couleur)
         texte = QFontMetricsF(peintre.font()).elidedText(
             texte, Qt.TextElideMode.ElideMiddle, cadre.width()
         )
@@ -187,7 +188,7 @@ class ZoneBarres(QWidget):
 
     def _dessiner_capteur(self, peintre: QPainter, capteur: str, cadre: QRectF, h: float) -> None:
         titre = QRectF(cadre.x(), cadre.y() - TITRE, cadre.width(), TITRE - 4)
-        self._ecrire(peintre, titre, capteur, ENCRE, Qt.AlignmentFlag.AlignLeft, gras=True)
+        self._ecrire(peintre, titre, capteur, neutre("encre"), Qt.AlignmentFlag.AlignLeft, gras=True)
         a, b = self._etendue(capteur)
         # Place des nombres écrits au bout des barres.
         metrique = QFontMetricsF(police())
@@ -203,10 +204,10 @@ class ZoneBarres(QWidget):
 
         for v in graduations(a, b, int((b - a) * echelle // 65)):
             x = abscisse(v)
-            peintre.setPen(QPen(QColor("#b9c0ca" if v == 0 else GRILLE), 1))
+            peintre.setPen(QPen(neutre("zero" if v == 0 else "grille"), 1))
             peintre.drawLine(QPointF(x, cadre.top()), QPointF(x, cadre.bottom() + 3))
             place = QRectF(x - 40, cadre.bottom() + 3, 80, AXE - 5)
-            self._ecrire(peintre, place, f"{v:.6g}", ENCRE_CLAIRE, Qt.AlignmentFlag.AlignHCenter)
+            self._ecrire(peintre, place, f"{v:.6g}", neutre("encre_claire"), Qt.AlignmentFlag.AlignHCenter)
 
         base = abscisse(0.0 if self.depuis_zero else a)
         for i, ligne in enumerate(self.lignes):
@@ -218,13 +219,13 @@ class ZoneBarres(QWidget):
             if not isfinite(valeur):
                 raison = ligne.absents.get(capteur, "non défini")
                 place = bande.adjusted(max(base - cadre.x(), 0) + 5, 0, 0, 0)
-                self._ecrire(peintre, place, raison, "#a3a9b3", Qt.AlignmentFlag.AlignLeft)
+                self._ecrire(peintre, place, raison, neutre("encre_inactive"), Qt.AlignmentFlag.AlignLeft)
                 continue
             bout, milieu = abscisse(valeur), bande.center().y()
             epaisseur = min(h * 0.72, 26)
             peintre.fillRect(
                 QRectF(min(base, bout), milieu - epaisseur / 2, abs(bout - base), epaisseur),
-                QColor(ligne.couleur),
+                visible(ligne.couleur),
             )
             extremes = [bout]
             # Groupe : l'écart-type au-dessus, la valeur de chaque essai en dessous.
@@ -237,8 +238,8 @@ class ZoneBarres(QWidget):
                 v = getattr(essai, self.valeur)
                 if isfinite(v):
                     extremes.append(abscisse(v) + 3)
-                    peintre.setPen(QPen(QColor(FOND), 1))
-                    peintre.setBrush(QColor(ROUGE if rouge else "#3a3f47"))
+                    peintre.setPen(QPen(neutre("fond"), 1))
+                    peintre.setBrush(visible(ROUGE) if rouge else neutre("essai"))
                     peintre.drawEllipse(QPointF(abscisse(v), milieu + decalage), 3, 3)
             if self.depuis_zero and valeur < 0:
                 place = QRectF(min(extremes) - reserve, bande.y(), reserve - 5, h)
@@ -246,20 +247,20 @@ class ZoneBarres(QWidget):
             else:
                 place = QRectF(max(extremes) + 5, bande.y(), reserve, h)
                 cote = Qt.AlignmentFlag.AlignLeft
-            self._ecrire(peintre, place, nombre(valeur), ENCRE, cote)
+            self._ecrire(peintre, place, nombre(valeur), neutre("encre"), cote)
 
     @staticmethod
     def _trait_ecart(peintre: QPainter, x0: float, x1: float, y: float, demi: float) -> None:
         # Contour clair : lisible sur la barre comme à côté.
-        for couleur, epaisseur in ((FOND, 3.5), (ENCRE, 1.3)):
-            peintre.setPen(QPen(QColor(couleur), epaisseur))
+        for couleur, epaisseur in (("fond", 3.5), ("encre", 1.3)):
+            peintre.setPen(QPen(neutre(couleur), epaisseur))
             peintre.drawLine(QPointF(x0, y), QPointF(x1, y))
             for x in (x0, x1):
                 peintre.drawLine(QPointF(x, y - demi), QPointF(x, y + demi))
 
     def paintEvent(self, _) -> None:
         peintre = QPainter(self)
-        peintre.fillRect(self.rect(), QColor(FOND))
+        peintre.fillRect(self.rect(), neutre("fond"))
         self.dessiner(peintre, self.width(), self.height(), self._survolee)
         peintre.end()
 
@@ -360,6 +361,10 @@ class ZoneHistogrammes(QWidget):
 
     def image(self, largeur: int | None = None, hauteur: int | None = None) -> QImage:
         """Image à la taille donnée, sinon celle de l'écran ; plus haute s'il le faut."""
+        with en_clair():
+            return self._dessiner_image(largeur, hauteur)
+
+    def _dessiner_image(self, largeur: int | None, hauteur: int | None) -> QImage:
         zones = [z for z in self.zones if not z.vide]
         largeur = largeur or self.width()
         tailles = []
@@ -369,7 +374,7 @@ class ZoneHistogrammes(QWidget):
         total = max(1, sum(tailles))
         echelle = min(ECHELLE_IMAGE, HAUTEUR_IMAGE_MAX / total)
         image = QImage(QSize(largeur, total) * echelle, QImage.Format.Format_RGB32)
-        image.fill(FOND)
+        image.fill(neutre("fond"))
         points_par_metre = round(96 * echelle / 0.0254)
         image.setDotsPerMeterX(points_par_metre)
         image.setDotsPerMeterY(points_par_metre)

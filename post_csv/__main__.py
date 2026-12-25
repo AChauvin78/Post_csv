@@ -9,7 +9,7 @@ from PySide6.QtCore import QLibraryInfo, QSettings, QTimer, QTranslator
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .fenetre import FenetrePrincipale
-from .style import appliquer_style
+from .theme import appliquer_theme, icone
 
 
 _erreur_affichee = False
@@ -42,10 +42,11 @@ def main() -> int:
     traduction = QTranslator(app)  # fenêtres fournies par Qt, comme le choix d'une couleur
     if traduction.load("qtbase_fr", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(traduction)
-    appliquer_style(app)
     sys.excepthook = _afficher_erreur
 
     reglages = QSettings("Post_csv", "Post_csv")
+    app.setWindowIcon(icone("application"))
+    appliquer_theme(app, sombre=reglages.value("theme") == "sombre")
     exemples = Path(__file__).resolve().parent.parent / "donnees_exemple"
     candidats = [*app.arguments()[1:2], reglages.value("dossier", ""), exemples]
     dossier = next((Path(c).resolve() for c in candidats if c and Path(c).is_dir()), None)

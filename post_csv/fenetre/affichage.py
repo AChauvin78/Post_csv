@@ -13,6 +13,7 @@ from ..donnees import TEMPS
 from ..graphes import bande_possible
 from ..legende import largeur_colonne
 from ..reperes import EXTREMITE, FIXE, Limite, instant
+from ..theme import neutre
 from .commun import SANS_DONNEES
 
 
@@ -240,7 +241,7 @@ class Affichage:
             )
             element = self.liste_graphes.item(i)
             element.setData(SANS_DONNEES, vide)
-            element.setData(Qt.ItemDataRole.ForegroundRole, Qt.GlobalColor.gray if vide else None)
+            element.setData(Qt.ItemDataRole.ForegroundRole, neutre("encre_inactive") if vide else None)
         self.liste_graphes.blockSignals(False)
 
     def _afficher_etat(self, sans_repere: list[str], manquants: list[str]) -> None:

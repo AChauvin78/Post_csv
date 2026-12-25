@@ -24,7 +24,7 @@ from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Graphe
 from post_csv.courbes import NuagePoints
 from post_csv.donnees import TEMPS
 from post_csv.edition import EditionCourbes
-from post_csv.style import ENCRE, ROUGE, SYMBOLES
+from post_csv.couleurs import ENCRE, ROUGE, SYMBOLES
 
 
 def test_mise_a_jour_immediate_et_dispositions(fenetre):

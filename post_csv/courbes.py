@@ -9,8 +9,9 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QTransform
 
 from .calculs import Bande
+from .couleurs import SYMBOLES
 from .legende import OPACITE_ZONE
-from .style import FOND, SYMBOLES
+from .theme import neutre, visible
 
 
 def preparer(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -45,7 +46,7 @@ class NuagePoints(pg.PlotCurveItem):
         valides = np.isfinite(x) & np.isfinite(y)
         x, y = x[valides], y[valides]
         self._diametre = taille or (self.TAILLE + 4 if espacer else self.TAILLE)
-        super().__init__(x, y, pen=pg.mkPen(couleur, width=self._diametre))
+        super().__init__(x, y, pen=pg.mkPen(visible(couleur), width=self._diametre))
         self._xy, self._symbole = (x, y), symbole
         self._espacer, self._en_colonnes = espacer, en_colonnes
         self.grossir(1)
@@ -61,7 +62,7 @@ class NuagePoints(pg.PlotCurveItem):
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self._espacer:  # contour clair, pour ressortir sur le trait de même couleur
             contour = self._taille * (1 + 3 / self._diametre)
-            self._dessiner(peintre, x, y, contour, QColor(FOND))
+            self._dessiner(peintre, x, y, contour, neutre("fond"))
         self._dessiner(peintre, x, y, self._taille, self.opts["pen"].color())
 
     def _dessiner(self, peintre, x: np.ndarray, y: np.ndarray, taille: float, teinte: QColor):
@@ -118,7 +119,7 @@ class ZoneBande(pg.GraphicsObject):
         x, bas, haut = b.temps, b.moyenne - b.ecart, b.moyenne + b.ecart
         self._x, self._bas, self._haut = x, bas, haut
         self._etat = np.isfinite(bas) * (1 + (b.nombre == b.essais))  # 0 : rien, 1 : partiel, 2 : complet
-        self._teinte = QColor(teinte)
+        self._couleur = teinte
         y0, y1 = float(np.nanmin(bas)), float(np.nanmax(haut))
         self._cadre = QRectF(x[0], y0, x[-1] - x[0], y1 - y0)
 
@@ -144,12 +145,13 @@ class ZoneBande(pg.GraphicsObject):
             etat = np.where(np.isfinite(bas), np.maximum(np.minimum.reduceat(etat, debuts), 1), 0)
         peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
         peintre.setPen(Qt.PenStyle.NoPen)
+        teinte = visible(self._couleur)
         bords = [0, *(np.flatnonzero(np.diff(etat)) + 1), len(etat)]
         for a, b in pairwise(bords):
             if not etat[a]:
                 continue
-            self._teinte.setAlphaF(OPACITE_ZONE if etat[a] == 2 else OPACITE_ZONE / 2.5)
-            peintre.setBrush(self._teinte)
+            teinte.setAlphaF(OPACITE_ZONE if etat[a] == 2 else OPACITE_ZONE / 2.5)
+            peintre.setBrush(teinte)
             if b < len(etat) and etat[b]:
                 b += 1  # jusqu'à la partie suivante, sans fente
             contour = np.concatenate([x[a:b], x[a:b][::-1]]), np.concatenate([bas[a:b], haut[a:b][::-1]])
@@ -193,6 +195,7 @@ class Courbe:
     x: np.ndarray
     y: np.ndarray
     x_croissant: bool
+    couleur: str = ""
     element: pg.GraphicsObject | None = None  # objet affiché dans le graphe
     marques: NuagePoints | None = None  # points posés sur le trait
     epaisseur: float = 2
@@ -208,6 +211,13 @@ class Courbe:
     def montrer(self, visible: bool) -> None:
         for element in filter(None, (self.element, self.zone)):
             element.setVisible(visible)
+
+    def recolorer(self) -> None:
+        """Reprend sa couleur dans le thème actuel. La bande le fait en se dessinant."""
+        for element in filter(None, (self.element, self.marques)):
+            stylo = pg.mkPen(element.opts["pen"])
+            stylo.setColor(visible(self.couleur))
+            element.setPen(stylo)
 
     def grossir(self, facteur: float, facteur_marques: float = 1) -> None:
         """Les traits se mesurent en pixels réels : les adapter à la finesse de l'image."""

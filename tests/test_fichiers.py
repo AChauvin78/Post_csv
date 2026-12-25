@@ -20,7 +20,7 @@ from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Graphe
 from post_csv.donnees import TEMPS
 from post_csv.fenetre import FenetrePrincipale
 from post_csv.fenetre.commun import CONFIG_AUTO, COURBES, HISTOGRAMME
-from post_csv.style import GRIS, ROUGE, nuance
+from post_csv.couleurs import GRIS, ROUGE, nuance
 
 
 def test_groupes_de_fichiers(fenetre, monkeypatch):

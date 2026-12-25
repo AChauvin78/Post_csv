@@ -21,7 +21,7 @@ from post_csv.fenetre import FenetrePrincipale
 from post_csv.fenetre.commun import CONFIG_AUTO_HISTOGRAMMES, COURBES, HISTOGRAMME
 from post_csv.fenetre.dialogues import SerieHistogrammes
 from post_csv.reperes import Limite
-from post_csv.style import ROUGE
+from post_csv.couleurs import ROUGE
 
 
 def test_histogramme_par_essai(fenetre):
