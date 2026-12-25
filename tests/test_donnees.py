@@ -6,7 +6,7 @@ import pytest
 from post_csv.configurations import NOM_FICHIER, Configuration, Configurations, Graphe
 from post_csv.donnees import TEMPS, DossierCsv, charger_csv
 from post_csv.reperes import Limite, instant, lire_repere
-from post_csv.style import ROUGE, Attribution, couleur
+from post_csv.style import ROUGE, Attribution, couleur, nuance
 
 
 def ecrire(chemin, texte, encodage="utf-8"):
@@ -153,3 +153,12 @@ def test_couleurs_sans_repetition_ni_rouge():
     teintes = [couleur(i) for i in range(200)]
     assert len(set(teintes)) == 200
     assert ROUGE not in teintes
+
+
+def test_nuances_distinctes_par_groupe():
+    for nb_groupes in (1, 2, 6, 12):
+        familles = [{nuance(g, nb_groupes, n) for n in range(20)} for g in range(nb_groupes)]
+        if nb_groupes <= 6:
+            assert all(len(f) == 20 for f in familles)
+        assert len(set().union(*familles)) == sum(map(len, familles))  # aucune en commun
+        assert ROUGE not in set().union(*familles)

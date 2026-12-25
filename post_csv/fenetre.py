@@ -49,6 +49,7 @@ from .configurations import (
 )
 from .donnees import TEMPS, DossierCsv
 from .graphes import ZoneGraphes
+from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
 from .style import ROUGE
 
@@ -253,14 +254,15 @@ class ChoixLimite(QWidget):
 
 
 class ChoixGroupes(QDialog):
-    """Groupes de fichiers à comparer, avec une couleur chacun."""
+    """Groupes de fichiers à comparer, avec une famille de couleurs chacun."""
 
     def __init__(self, parent: QWidget, groupes: list[str], coches: list[str]):
         super().__init__(parent)
         self.setWindowTitle("Comparer des groupes")
         self.resize(380, 420)
         explication = QLabel(
-            "Coche les fichiers de tous ces groupes et donne une couleur à chaque groupe."
+            "Coche les fichiers de tous ces groupes. Chaque groupe a sa famille de couleurs, "
+            "et chaque fichier sa nuance."
         )
         explication.setWordWrap(True)
         self.liste = ListeACocher("Filtrer les groupes")
@@ -336,7 +338,7 @@ class FenetrePrincipale(QMainWindow):
         self.configurations: Configurations | None = None
         self.groupes: Groupes | None = None
         self._dernier_groupe = ""  # proposé pour une mise à jour
-        self._compares: list[str] = []  # groupes comparés, une couleur chacun
+        self._compares: list[str] = []  # groupes comparés, une famille de couleurs chacun
         self._rouge: tuple[str, str] = AUCUN_ROUGE  # fichier ou groupe mis en avant
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
@@ -385,7 +387,7 @@ class FenetrePrincipale(QMainWindow):
         self.choix_groupe.setToolTip("Cocher d'un coup tous les fichiers d'un groupe")
         self.choix_groupe.activated.connect(self._choisir_groupe)
         self.bouton_comparer = QPushButton("Comparer…")
-        self.bouton_comparer.setToolTip("Afficher plusieurs groupes ensemble, une couleur par groupe")
+        self.bouton_comparer.setToolTip("Afficher plusieurs groupes ensemble, une famille de couleurs par groupe")
         self.bouton_comparer.clicked.connect(self._comparer_groupes)
         self.choix_groupe.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -585,6 +587,10 @@ class FenetrePrincipale(QMainWindow):
         vue.clicked.connect(self.graphes.vue_complete)
         self.defilement = ZoneDefilante()
         self.defilement.setWidget(self.graphes)
+        self.cadre_legende = QScrollArea(widgetResizable=True)
+        self.cadre_legende.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.cadre_legende.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cadre_legende.setWidget(self.graphes.legende)
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setStyleSheet("color: #666666; font-size: 14pt; background: white;")
 
@@ -607,7 +613,10 @@ class FenetrePrincipale(QMainWindow):
         disposition = QVBoxLayout(panneau)
         disposition.addLayout(actions)
         disposition.addLayout(limites)
-        disposition.addWidget(self.defilement, 1)
+        traces = ligne(self.defilement, self.cadre_legende)
+        traces.setSpacing(0)
+        traces.setStretch(0, 1)
+        disposition.addLayout(traces, 1)
         disposition.addWidget(self.message_vide, 1)
         return panneau
 
@@ -742,7 +751,17 @@ class FenetrePrincipale(QMainWindow):
         lignes = sorted(i.row() for i in self.liste_graphes.selectedIndexes())
         return [config.graphes[i] for i in lignes] if config else []
 
+    def _ajuster_legende(self) -> None:
+        """Largeur du plus long nom, sans dépasser le quart de la place."""
+        legende = self.graphes.legende
+        barre = 0
+        if legende.minimumHeight() > self.defilement.height():
+            barre = self.cadre_legende.verticalScrollBar().sizeHint().width()
+        largeur = min(largeur_colonne(legende.entrees), self.defilement.parentWidget().width() // 4)
+        self.cadre_legende.setFixedWidth(largeur + barre)
+
     def _redisposer(self) -> None:
+        self._ajuster_legende()
         if self.defilement.isVisible() and self.graphes.a_redisposer():
             self._tracer()
 
@@ -815,6 +834,8 @@ class FenetrePrincipale(QMainWindow):
         self.action_exporter.setEnabled(pret)
         self.action_exporter_config.setEnabled(bool(fichiers and config and config.graphes))
         self.defilement.setVisible(pret)
+        self.cadre_legende.setVisible(pret and bool(self.graphes.legende.entrees))
+        self._ajuster_legende()
         self.message_vide.setVisible(not pret)
         self.message_vide.setText(self._consigne(fichiers))
         self._afficher_etat(sans_repere, manquants)
@@ -1416,7 +1437,8 @@ class FenetrePrincipale(QMainWindow):
                 if zone.vide:
                     sans_donnees.append(graphe.nom)
                     continue
-                zone.resize(largeur, max(hauteur, zone.nb_cadres * hauteur // 2))
+                h = max(hauteur, zone.nb_cadres * hauteur // 2)
+                zone.resize(largeur - zone.largeur_legende(largeur, h), h)
                 QApplication.processEvents()  # mise en page avant l'image
                 nom = f"{i + 1:0{chiffres}d} - {nom_de_fichier(graphe.nom)}.png"
                 zone.exporter_png(str(dossier / nom))

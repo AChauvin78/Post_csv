@@ -5,13 +5,23 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QCursor, QFont, QImage, QPainter
-from pyqtgraph.graphicsItems.LegendItem import ItemSample
 
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
 from .donnees import TEMPS
-from .style import COULEUR_AUTRES, ENCRE, ENCRE_CLAIRE, FOND, ROUGE, TRAITS, Attribution, couleur
+from .legende import LIGNE_MIN, MARGE, Entree, Legende, dessiner, hauteur_ligne, largeur_colonne
+from .style import (
+    ENCRE,
+    ENCRE_CLAIRE,
+    FOND,
+    ROUGE,
+    TRAITS,
+    Attribution,
+    couleur,
+    gris,
+    nuance,
+)
 
 pg.setConfigOptions(background=FOND, foreground=ENCRE_CLAIRE, antialias=True)
 
@@ -20,8 +30,10 @@ HAUTEUR_MIN = 190  # pixels par cadre
 HAUTEUR_CONFORT = 300  # en dessous, un écran assez large passe sur plusieurs colonnes
 LARGEUR_COLONNE = 800
 ETIREMENT_MAX = 5  # largeur / hauteur d'un cadre
+PART_LEGENDE = 0.4  # largeur maximale de la légende d'une image, par rapport aux graphes
 ECHELLE_IMAGE = 2  # images deux fois plus fines que l'écran, nettes dans un document
-LIGNES_LEGENDE = 18  # au-delà, la légende passe sur plusieurs colonnes
+CAPTEUR, FICHIER, COUPLE = "capteur", "fichier", "couple"  # sens de la couleur dans un graphe
+AUTRES = "Autres fichiers"  # hors des groupes comparés
 SEUIL_ESTOMPER = 6  # courbes par cadre : au-delà, le survol estompe les autres
 SEUIL_TRAIT_FIN = 20_000  # points par cadre : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
 
@@ -62,40 +74,7 @@ class NuagePoints(pg.PlotCurveItem):
         return x[indices], y[indices]
 
 
-class LegendePoint(ItemSample):
-    """Pastille dans la légende (un clic masque le nuage, comme pour une ligne)."""
-
-    def paint(self, peintre, *_) -> None:
-        if self.item.isVisible():
-            peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
-            peintre.setPen(Qt.PenStyle.NoPen)
-            peintre.setBrush(self.item.opts["pen"].color())
-            peintre.drawEllipse(QPointF(10, 10), 4, 4)
-
-
-class LegendeCommune:
-    """Un clic dans la légende masque toutes les courbes de l'entrée, pas seulement la première."""
-
-    elements: list = ()
-
-    def mouseClickEvent(self, evenement) -> None:
-        if evenement.button() == Qt.MouseButton.LeftButton:
-            visible = not self.item.isVisible()
-            for element in self.elements or [self.item]:
-                element.setVisible(visible)
-            evenement.accept()
-            self.update()
-
-
-class LegendeLignes(LegendeCommune, ItemSample):
-    pass
-
-
-class LegendePoints(LegendeCommune, LegendePoint):
-    pass
-
-
-@dataclass
+@dataclass(eq=False)
 class Courbe:
     fichier: str
     capteur: str
@@ -114,6 +93,10 @@ class Courbe:
             stylo = pg.mkPen(self.element.opts["pen"])
             stylo.setWidthF(self.epaisseur * facteur)
             self.element.setPen(stylo)
+
+
+def sans_extension(fichier: str) -> str:
+    return fichier.rsplit(".", 1)[0]
 
 
 def preparer(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -137,6 +120,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         # Un cadre est repéré par (nom du graphe, axe X, disposition, capteur ou fichier).
         self._cadres: dict[tuple, pg.PlotItem] = {}
         self._courbes: dict[tuple, list[Courbe]] = {}
+        self._graphes: dict[str, Graphe] = {}
+        self._nb_fichiers = 0
+        self.legende = Legende()  # à placer à côté
+        self.legende.survolee.connect(self._mettre_en_avant)
         self._numeros_fichiers = Attribution()
         self._numeros_capteurs: dict[str, Attribution] = {}
         self._numeros_couples: dict[str, Attribution] = {}
@@ -167,7 +154,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
-        `groupes` ({fichier: groupe}) donne une couleur par groupe au lieu d'une par fichier.
+        `groupes` ({fichier: groupe}) donne une famille de couleurs à chaque groupe.
         `rouges` : fichiers mis en avant en rouge, sous le nom `nom_rouge` dans la légende.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
@@ -175,6 +162,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._limites, self._titre_temps, self._groupes = limites, titre_temps, groupes
         self._rouges, self._nom_rouge = rouges, nom_rouge
         self._numeros_groupes = {g: i for i, g in enumerate(dict.fromkeys((groupes or {}).values()))}
+        self._rangs, tailles = {}, dict.fromkeys(self._numeros_groupes, 0)
+        for f, g in (groupes or {}).items():  # rang stable, même si des fichiers sont décochés
+            self._rangs[f] = tailles[g]
+            tailles[g] += 1
+        self._graphes, self._nb_fichiers = {g.nom: g for g in graphes}, len(fichiers)
         self._numeros_fichiers.mettre_a_jour(fichiers)
         self._effacer_survol()
         self.clear()
@@ -189,12 +181,13 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             manquants += absents
             if cadres:
                 a_placer.append((graphe, cadres))
-        self._placer(a_placer, len(fichiers))
+        self._placer(a_placer)
+        self.legende.remplir(self._entrees([g.nom for g, _ in a_placer]))
         self._lier_axes()
         self._restaurer_zooms(zooms)
         return list(dict.fromkeys(manquants))
 
-    def _placer(self, a_placer: list[tuple], nb_fichiers: int) -> None:
+    def _placer(self, a_placer: list[tuple]) -> None:
         """Empile les cadres, ou les range en colonnes si l'écran est large.
 
         Les cadres d'un même graphe restent empilés, sauf s'il est seul affiché.
@@ -216,7 +209,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 case.setContentsMargins(0, 0, 0, 0)
                 places = [(case, k, 0) for k in range(len(groupes))]
                 self.ci.layout.setRowStretchFactor(i // n, self._hauteurs(n)[i // n])
-            self._ajouter_graphe(graphe, groupes, nb_fichiers, places)
+            self._ajouter_graphe(graphe, groupes, places)
         self.setMinimumHeight(HAUTEUR_MIN * sum(self._hauteurs(n)))
 
     def _hauteurs(self, colonnes: int) -> list[int]:
@@ -268,7 +261,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         return groupes, manquants
 
     def _ajouter_graphe(
-        self, graphe: Graphe, groupes: dict[str, list[Courbe]], nb: int, places: list[tuple]
+        self, graphe: Graphe, groupes: dict[str, list[Courbe]], places: list[tuple]
     ) -> None:
         for rang, (sous_cle, courbes) in enumerate(groupes.items()):
             conteneur, rangee, colonne = places[rang]
@@ -285,30 +278,15 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 encre = ROUGE if par_fichier and courbes[0].rouge else ENCRE
                 cadre.setTitle(html.escape(" · ".join(titres)), color=encre, size="10pt")
 
-            legende = cadre.addLegend(
-                offset=(-10, 10),
-                brush=(255, 255, 255, 140),
-                labelTextColor=ENCRE,
-                colCount=(len({self._nom(c, graphe) for c in courbes}) - 1) // LIGNES_LEGENDE + 1,
-            )
-            entrees: dict[str, list[Courbe]] = {}
             fin = sum(len(c.x) for c in courbes) > SEUIL_TRAIT_FIN
             rouges = [c for c in courbes if c.rouge and not par_fichier]
             rouge_fin = sum(len(c.x) for c in rouges) > SEUIL_TRAIT_FIN
-            for c in sorted(courbes, key=lambda c: not c.rouge):  # le rouge en tête de légende
+            for c in courbes:
                 c.epaisseur = 1 if fin else 2
                 if c.rouge and rouges and not rouge_fin:
                     c.epaisseur = 3
-                self._ajouter_courbe(cadre, c, graphe, nb)
+                self._ajouter_courbe(cadre, c, graphe)
                 self._ajuster_trait(c, self._finesse)
-                entrees.setdefault(self._nom(c, graphe), []).append(c)
-            for nom, communes in entrees.items():
-                elements = [c.element for c in communes]
-                symbole = (LegendePoints if graphe.points else LegendeLignes)(elements[0])
-                symbole.elements = elements
-                legende.addItem(symbole, html.escape(nom))
-            # Une seule courbe : son nom reste affiché, sauf si le titre et l'axe suffisent.
-            legende.setVisible(len(courbes) > 1 or not par_fichier)
 
     def _titre_x(self, x: str) -> str:
         return self._titre_temps if x == TEMPS else x
@@ -335,35 +313,110 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             if len(self._cadres) > 1:
                 cadre.getAxis("left").setWidth(70)
 
-    def _style(self, c: Courbe, graphe: Graphe, nb_fichiers: int) -> tuple[str, list | None]:
-        """Couleur du fichier ou du groupe, et type de trait du capteur s'il y en a plusieurs."""
-        nf = self._numeros_fichiers[c.fichier]
+    # ------------------------------------------------------ couleurs et légende
+
+    def _sens_couleur(self, graphe: Graphe) -> str:
+        """Ce que la couleur distingue dans ce graphe : CAPTEUR, FICHIER ou les deux (COUPLE)."""
+        plusieurs = len(graphe.y) > 1
+        if graphe.disposition == PAR_FICHIER or (self._nb_fichiers == 1 and plusieurs):
+            return CAPTEUR
+        superpose = plusieurs and graphe.disposition != PAR_CAPTEUR
+        if superpose and (graphe.points or len(graphe.y) > len(TRAITS)):
+            return COUPLE  # le trait ne suffit pas à distinguer les capteurs
+        return FICHIER
+
+    def _style(self, c: Courbe, graphe: Graphe) -> tuple[str, list | None]:
+        """Couleur, et type de trait s'il y a plusieurs capteurs dans le cadre."""
         nc = self._numeros_capteurs[graphe.nom][c.capteur]
-        if graphe.disposition == PAR_FICHIER or (nb_fichiers == 1 and len(graphe.y) > 1):
-            return couleur(nc), None  # un seul fichier dans le cadre : une couleur par capteur
+        sens = self._sens_couleur(graphe)
+        if sens == CAPTEUR:
+            return couleur(nc), None
         plusieurs = graphe.disposition != PAR_CAPTEUR and len(graphe.y) > 1
         trait = TRAITS[nc % len(TRAITS)] if plusieurs else None
         if c.rouge:
             return ROUGE, trait
         if self._groupes:
             groupe = self._groupes.get(c.fichier)
-            return couleur(self._numeros_groupes[groupe]) if groupe else COULEUR_AUTRES, trait
-        if plusieurs and (graphe.points or len(graphe.y) > len(TRAITS)):
-            # Le trait ne suffit pas à distinguer les capteurs : une couleur par courbe.
+            rang = self._rangs.get(c.fichier) if groupe else self._numeros_fichiers[c.fichier]
+            if sens == COUPLE:
+                rang = rang * len(graphe.y) + graphe.y.index(c.capteur)
+            if not groupe:
+                return gris(rang), trait
+            return nuance(self._numeros_groupes[groupe], len(self._numeros_groupes), rang), trait
+        if sens == COUPLE:
             return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
-        return couleur(nf), trait
+        return couleur(self._numeros_fichiers[c.fichier]), trait
 
-    def _nom(self, c: Courbe, graphe: Graphe) -> str:
-        fichier = c.fichier.rsplit(".", 1)[0]
-        if self._groupes:
-            fichier = self._groupes.get(c.fichier, "Autres fichiers")
-        if c.rouge:
-            fichier = self._nom_rouge
-        if graphe.disposition == PAR_FICHIER:
-            return c.capteur
-        if graphe.disposition == PAR_CAPTEUR or len(graphe.y) == 1:
-            return fichier  # le capteur est déjà le titre de l'axe Y
-        return f"{fichier} · {c.capteur}"
+    def _entrees(self, noms: list[str]) -> list[Entree]:
+        """Légende commune à ces graphes : une seule ligne par fichier, même s'il est dans tous."""
+        par_graphe = {n: [] for n in noms}
+        for cle, courbes in self._courbes.items():
+            if cle[0] in par_graphe:
+                par_graphe[cle[0]] += courbes
+        sens = {n: self._sens_couleur(self._graphes[n]) for n in noms}
+        communs = [n for n in noms if sens[n] == FICHIER]
+        entrees = self._lignes_fichiers([c for n in communs for c in par_graphe[n]], communs)
+        for n in noms:
+            graphe, courbes = self._graphes[n], par_graphe[n]
+            titre = n if len(noms) > 1 else ""
+            if sens[n] == COUPLE:
+                lignes = self._lignes_fichiers(courbes, [n], avec_capteur=True)
+            elif len(graphe.y) == 1 or (sens[n] == FICHIER and graphe.disposition == PAR_CAPTEUR):
+                continue  # le capteur est déjà le titre de l'axe Y
+            else:
+                if sens[n] == CAPTEUR and graphe.disposition != PAR_FICHIER and courbes:
+                    seul = sans_extension(courbes[0].fichier)
+                    titre = f"{titre} · {seul}" if titre else seul
+                titre = titre or ("Capteurs" if entrees else "")
+                lignes = []
+                for y in graphe.y:
+                    siennes = [c for c in courbes if c.capteur == y]
+                    if siennes:
+                        teinte, trait = self._style(siennes[0], graphe)
+                        teinte = teinte if sens[n] == CAPTEUR else ENCRE
+                        points = graphe.points
+                        lignes.append(Entree(y, teinte, trait, points, courbes=siennes))
+            entrees += [Entree(titre, titre=True)] if titre and lignes else []
+            entrees += lignes
+        return entrees
+
+    def _lignes_fichiers(
+        self, courbes: list[Courbe], noms: list[str], avec_capteur: bool = False
+    ) -> list[Entree]:
+        """Une ligne par fichier (ou par courbe), le rouge en tête puis groupe par groupe."""
+        lignes: dict = {}
+        sections: dict[str, list[Courbe]] = {}
+        for c in courbes:
+            groupe = (self._groupes or {}).get(c.fichier, AUTRES) if self._groupes else ""
+            section = "" if c.rouge else groupe
+            sections.setdefault(section, []).append(c)
+            nom = self._nom_rouge if c.rouge else sans_extension(c.fichier)
+            capteur = c.capteur if avec_capteur else ""
+            cle = (section, nom, capteur)
+            if cle not in lignes:
+                graphe = next(g for g in map(self._graphes.get, noms) if c.capteur in g.y)
+                teinte, trait = self._style(c, graphe)
+                lignes[cle] = Entree(
+                    f"{nom} · {capteur}" if capteur else nom,
+                    teinte,
+                    trait if avec_capteur else None,
+                    graphe.points,
+                    fichier=c.fichier,
+                )
+            entree = lignes[cle]
+            entree.courbes.append(c)
+            if entree.fichier != c.fichier:
+                entree.fichier = None  # groupe entier en rouge
+        ordre = ["", *self._numeros_groupes, AUTRES]
+        entrees = []
+        for section in sorted(sections, key=ordre.index):
+            siennes = [e for cle, e in lignes.items() if cle[0] == section]
+            if section:
+                n = self._numeros_groupes.get(section)
+                teinte = gris(1) if n is None else nuance(n, len(self._numeros_groupes), 0)
+                entrees.append(Entree(section, teinte, titre=True, courbes=sections[section]))
+            entrees += sorted(siennes, key=lambda e: not e.courbes[0].rouge)
+        return entrees
 
     def _ajuster_trait(self, c: Courbe, finesse: float, devant: bool = False) -> None:
         """Même épaisseur apparente à l'écran, agrandi ou non par Windows, et dans une image."""
@@ -379,8 +432,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         """Ordre d'affichage : le rouge devant, sous la courbe survolée."""
         return 5 if c.rouge else 0
 
-    def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe, nb: int) -> None:
-        teinte, trait = self._style(c, graphe, nb)
+    def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe) -> None:
+        teinte, trait = self._style(c, graphe)
         if graphe.points:
             c.element = NuagePoints(c.x, c.y, teinte)
             c.element.setZValue(self._plan(c))
@@ -439,6 +492,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         if fichier == self._en_avant:
             return
         ancien, self._en_avant = self._en_avant, fichier
+        self.legende.mettre_en_avant(fichier)
         for courbes in self._courbes.values():
             estomper = fichier is not None and len(courbes) > SEUIL_ESTOMPER
             estomper = estomper and any(c.fichier == fichier for c in courbes)
@@ -524,8 +578,32 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                     return cle[0]
         return None
 
+    def _colonnes_legende(self, noms: list[str], largeur: int, hauteur: int) -> tuple[list, bool]:
+        """Colonnes de légende d'une image, et vrai s'il faut les mettre sous les graphes.
+
+        À droite, avec le moins de colonnes possible ; dessous si elles y prendraient trop de place.
+        """
+        entrees = [e for e in self._entrees(noms) if e.visible]
+        if not entrees:
+            return [], False
+        lignes = max(1, int((hauteur - 2 * MARGE) // LIGNE_MIN))
+        nb = -(-len(entrees) // lignes)
+        dessous = nb * largeur_colonne(entrees) > PART_LEGENDE * largeur
+        if dessous:
+            nb = max(1, min(len(entrees), largeur // largeur_colonne(entrees)))
+        lignes = -(-len(entrees) // nb)
+        return [entrees[i : i + lignes] for i in range(0, len(entrees), lignes)], dessous
+
+    def largeur_legende(self, largeur: int, hauteur: int) -> int:
+        """Place à garder à droite pour la légende dans une image de cette taille."""
+        colonnes, dessous = self._colonnes_legende(list(self._noms()), largeur, hauteur)
+        return 0 if dessous else sum(map(largeur_colonne, colonnes))
+
+    def _noms(self) -> dict[str, None]:
+        return dict.fromkeys(cle[0] for cle in self._cadres)
+
     def image(self, nom: str | None = None) -> QImage:
-        """Image des graphes affichés, ou d'un seul si son nom est donné."""
+        """Image des graphes affichés, ou d'un seul si son nom est donné, et de leur légende."""
         self._effacer_survol()
         zone = QRectF(self.rect())
         if nom is not None:
@@ -534,14 +612,27 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 if cle[0] == nom:
                     zone = zone.united(cadre.sceneBoundingRect())
         source = zone.toAlignedRect().intersected(self.rect())
-        image = QImage(source.size() * ECHELLE_IMAGE, QImage.Format.Format_RGB32)
+        noms = list(self._noms()) if nom is None else [nom]
+        l, h = source.width(), source.height()
+        legende, dessous = self._colonnes_legende(noms, l, h)
+        largeurs = [largeur_colonne(c) for c in legende]
+        if dessous:
+            h_legende = max(map(len, legende)) * LIGNE_MIN + 2 * MARGE
+            x, y, taille = 0, h, QSize(max(l, sum(largeurs)), h + h_legende)
+        else:
+            x, y, h_legende, taille = l, 0, h, QSize(l + sum(largeurs), h)
+        image = QImage(taille * ECHELLE_IMAGE, QImage.Format.Format_RGB32)
         image.setDevicePixelRatio(ECHELLE_IMAGE)
         image.fill(FOND)
         peintre = QPainter(image)
         courbes = [c for cs in self._courbes.values() for c in cs]
         for c in courbes:
             self._ajuster_trait(c, ECHELLE_IMAGE)
-        self.render(peintre, QRectF(0, 0, source.width(), source.height()), source)
+        self.render(peintre, QRectF(0, 0, l, h), source)
+        h_ligne = hauteur_ligne(max(map(len, legende), default=0), h_legende)
+        for colonne, largeur in zip(legende, largeurs, strict=True):
+            dessiner(peintre, colonne, QRectF(x, y, largeur, h_legende), h_ligne)
+            x += largeur
         peintre.end()
         for c in courbes:
             self._ajuster_trait(c, self._finesse)

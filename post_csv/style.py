@@ -9,12 +9,15 @@ from PySide6.QtGui import QColor, QPalette
 ENCRE = "#191919"
 ENCRE_CLAIRE = "#666666"
 FOND = "#ffffff"
-COULEUR_AUTRES = "#9a9a9a"  # fichiers hors des groupes comparés
+GRIS = ["#9a9a9a", "#5c5c5c", "#c0c0c0", "#7a7a7a", "#404040", "#adadad"]  # hors des groupes comparés
 
 ROUGE = "#e60000"  # réservé à l'essai ou au groupe mis en avant
 
 # Premières couleurs, choisies à la main. Les suivantes sont calculées par `couleur`.
 COULEURS = ["#257de0", "#e09600", "#00b894", "#6a4ce2", "#ee7fac", "#008a17"]
+# Groupes comparés : teinte centrale de chaque famille, en degrés (bleu, ocre, vert, violet…).
+FAMILLES = [255, 75, 145, 310, 200, 345]
+DEMI_FAMILLE = 24
 # Le type de trait distingue seulement les capteurs : longueurs trait, vide, trait, vide…
 TRAITS = [None, [5, 3], [1.5, 2], [5, 2, 1.5, 2], [12, 3], [12, 3, 1.5, 3]]
 
@@ -39,31 +42,69 @@ def _lire(couleurs: list[str]) -> np.ndarray:
 
 
 @cache
-def _palette() -> list[str]:
-    """Couleurs toutes différentes, chacune la plus éloignée possible des précédentes.
-
-    Le rouge, le gris et les teintes trop pâles pour un fond blanc sont écartés.
-    """
+def _candidates() -> tuple[np.ndarray, np.ndarray]:
+    """Couleurs utilisables (RVB et OKLab), sans rouge, gris ni teintes trop pâles sur du blanc."""
     niveaux = np.arange(0, 256, 15)
     rvb = np.stack(np.meshgrid(niveaux, niveaux, niveaux, indexing="ij"), -1).reshape(-1, 3)
     lab = _oklab(rvb / 255)
     clarte, saturation = lab[:, 0], np.hypot(lab[:, 1], lab[:, 2])
     loin_du_rouge = np.linalg.norm(lab - _oklab(_lire([ROUGE])), axis=1) > 0.2
     garder = (clarte > 0.3) & (clarte < 0.82) & (saturation > 0.06) & loin_du_rouge
-    rvb, lab = rvb[garder], lab[garder]
-    choisies = list(COULEURS)
+    return rvb[garder], lab[garder]
+
+
+def _espacer(choisies: list[str], rvb: np.ndarray, lab: np.ndarray) -> list[str]:
+    """Complète la liste, avec à chaque fois la couleur la plus éloignée des précédentes."""
+    choisies = list(choisies)
     ecarts = np.linalg.norm(lab[:, None] - _oklab(_lire(choisies)), axis=2).min(axis=1)
-    while ecarts.max() > 0:
+    while ecarts.max() > 1e-6:
         i = int(ecarts.argmax())
         choisies.append("#%02x%02x%02x" % tuple(rvb[i]))
         ecarts = np.minimum(ecarts, np.linalg.norm(lab - lab[i], axis=1))
     return choisies
 
 
+@cache
+def _palette() -> list[str]:
+    return _espacer(COULEURS, *_candidates())
+
+
 def couleur(numero: int) -> str:
     """Couleur propre à ce numéro (plus de mille avant la première répétition)."""
     palette = _palette()
     return palette[numero % len(palette)]
+
+
+@cache
+def _famille(groupe: int, nb_groupes: int) -> list[str]:
+    """Nuances d'un groupe : des teintes voisines, que les autres groupes n'utilisent pas."""
+    if nb_groupes <= len(FAMILLES):
+        centres = np.array(FAMILLES[:nb_groupes], float)
+    else:
+        centres = np.linspace(60, 345, nb_groupes)
+    ecart = np.diff(np.sort(centres)).min() if nb_groupes > 1 else 360
+    rvb, lab = _candidates()
+    teinte = np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))
+    distance = np.abs((teinte - centres[groupe] + 180) % 360 - 180)
+    garder = (distance < min(DEMI_FAMILLE, ecart / 2)) & (np.hypot(lab[:, 1], lab[:, 2]) > 0.09)
+    if not garder.any():  # des dizaines de groupes : au moins la teinte la plus proche
+        garder = distance == distance.min()
+    rvb, lab, distance = rvb[garder], lab[garder], distance[garder]
+    # Première nuance : franche et ni claire ni foncée, elle représente aussi le groupe.
+    saturation = np.hypot(lab[:, 1], lab[:, 2])
+    base = int(np.argmin(np.abs(lab[:, 0] - 0.6) + distance / 100 - saturation))
+    return _espacer(["#%02x%02x%02x" % tuple(rvb[base])], rvb, lab)
+
+
+def nuance(groupe: int, nb_groupes: int, numero: int) -> str:
+    """Couleur d'un fichier dans la famille de son groupe."""
+    famille = _famille(groupe, nb_groupes)
+    return famille[numero % len(famille)]
+
+
+def gris(numero: int) -> str:
+    """Nuances des fichiers hors des groupes comparés."""
+    return GRIS[numero % len(GRIS)]
 
 
 class Attribution:

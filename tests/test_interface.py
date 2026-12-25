@@ -1,12 +1,11 @@
 """Pilote la vraie fenêtre, sans l'afficher à l'écran."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
 import post_csv  # noqa: F401  (à importer avant PySide6)
-from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QClipboard, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -15,8 +14,9 @@ from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graph
 from post_csv.donnees import TEMPS
 from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
 from post_csv.graphes import NuagePoints
+from post_csv.legende import MARGE, hauteur_ligne, largeur_colonne
 from post_csv.reperes import Limite
-from post_csv.style import COULEUR_AUTRES, COULEURS, ROUGE
+from post_csv.style import GRIS, ROUGE, nuance
 
 
 @pytest.fixture
@@ -67,6 +67,19 @@ def cadre(f):
     return next(iter(f.graphes._cadres.values()))
 
 
+def legende(f):
+    return [e.nom for e in f.graphes.legende.entrees]
+
+
+def cliquer_legende(f, nom):
+    """Vrai clic au milieu de la ligne."""
+    QApplication.processEvents()
+    zone, i = f.graphes.legende, legende(f).index(nom)
+    h = hauteur_ligne(len(zone.entrees), zone.height())
+    y = round(MARGE + (i + 0.5) * h)
+    QTest.mouseClick(zone, Qt.MouseButton.LeftButton, pos=QPoint(20, y))
+
+
 def composer(f, nom, x, *y):
     f.nom_graphe.setText(nom)
     choisir_x(f, x)
@@ -112,7 +125,7 @@ def test_points_et_courbe_masquee(fenetre):
     assert courbes(fenetre)["P"][1] == ([0, 1, 2], [4, 5, 6])
 
     g = cadre(fenetre)
-    assert len(g.legend.items) == 2
+    assert legende(fenetre) == ["a", "b"]
     point = g.vb.mapViewToScene(QPointF(1, 5))
     fenetre.graphes._survoler(point)
     assert "b.csv\nP = 5\n" in fenetre.graphes._survol[2].toPlainText()
@@ -504,7 +517,8 @@ def test_copier(fenetre, monkeypatch):
     f.bouton_copier.click()
     f.copier("Q")
     tout, un = copies
-    assert tout.width() == 2 * f.graphes.width()
+    assert tout.width() > 2 * f.graphes.width()  # la légende est à côté
+    assert tout.width() - 2 * f.graphes.width() == 2 * largeur_colonne(f.graphes.legende.entrees)
     assert un.height() < 0.6 * tout.height()
 
 
@@ -589,16 +603,19 @@ def test_comparer_des_groupes(fenetre, monkeypatch, tmp_path):
     assert "M1, M2" in f.choix_groupe.placeholderText()
     cocher(f.liste_fichiers, "a.csv", "b.csv", "c.csv", "d.csv")  # d n'est dans aucun groupe
     composer(f, "", TEMPS, "P")
-    couleurs = [c.element.opts["pen"].color().name() for c in f.graphes._courbes[next(iter(f.graphes._courbes))]]
-    assert couleurs == [COULEURS[0], COULEURS[0], COULEURS[1], COULEUR_AUTRES]
-    legende = cadre(f).legend.items
-    assert [texte.text for _, texte in legende] == ["M1", "M2", "Autres fichiers"]
-    assert len(legende[0][0].elements) == 2
-    clic = SimpleNamespace(button=lambda: Qt.MouseButton.LeftButton, accept=lambda: None)
+    a, b, c, d_ = (aspects(f)[n, "P"][0] for n in ("a.csv", "b.csv", "c.csv", "d.csv"))
+    assert {a, b} == {nuance(0, 2, 0), nuance(0, 2, 1)} and c == nuance(1, 2, 0) and d_ in GRIS
+    assert legende(f) == ["M1", "a", "b", "M2", "c", "Autres fichiers", "d"]
+    cocher(f.liste_fichiers, "b.csv", "c.csv", "d.csv")
+    assert aspects(f)["b.csv", "P"][0] == b  # décocher un fichier ne change pas les autres
+    cocher(f.liste_fichiers, "a.csv", "b.csv", "c.csv", "d.csv")
     visibles = lambda: [c.element.isVisible() for c in next(iter(f.graphes._courbes.values()))]  # noqa: E731
-    legende[0][0].mouseClickEvent(clic)
+    cliquer_legende(f, "M1")
     assert visibles() == [False, False, True, True]  # tout le groupe
-    legende[0][0].mouseClickEvent(clic)
+    cliquer_legende(f, "M1")
+    cliquer_legende(f, "b")
+    assert visibles() == [True, False, True, True]
+    cliquer_legende(f, "b")
     assert visibles() == [True] * 4
 
     f.creer_config("A", [Graphe("P", y=["P"])])
@@ -683,7 +700,7 @@ def test_mettre_en_rouge(fenetre, tmp_path):
     assert all(aspects(f)[k] == avant[k] for k in avant if k[0] != "e03.csv")
     cs = next(iter(f.graphes._courbes.values()))
     assert max(cs, key=lambda c: c.element.zValue()).fichier == "e03.csv"
-    assert cadre(f).legend.items[0][1].text == "e03"  # en tête de légende
+    assert legende(f)[0] == "e03"  # en tête de légende
     # Survoler une autre courbe n'estompe pas la rouge, qui reste ensuite devant.
     QApplication.processEvents()
     f.graphes._survoler(cadre(f).vb.mapViewToScene(QPointF(1, 6)))
@@ -701,10 +718,10 @@ def test_mettre_en_rouge(fenetre, tmp_path):
     f.enregistrer_groupe("M2")
     assert rouges() == ["e03.csv"]
     f.comparer(["M1", "M2"])
-    assert [t.text for _, t in cadre(f).legend.items] == ["e03", "M1", "M2"]
+    assert legende(f) == ["e03", "M1", "e00", "e01", "e02", "M2", "e04", "e05", "e06", "e07"]
     f.choix_rouge.setCurrentIndex(f.choix_rouge.findText("Groupe M1"))
     assert rouges() == noms[:3]
-    assert [t.text for _, t in cadre(f).legend.items] == ["M1", "M2"]
+    assert legende(f)[:3] == ["M1", "M2", "e03"]
 
     # Retrouvé à la réouverture ; sans effet si tout serait rouge.
     f.ouvrir_dossier(f.dossier.dossier)
@@ -719,3 +736,37 @@ def test_mettre_en_rouge(fenetre, tmp_path):
     assert "e07.csv" in f.liste_fichiers.coches() and rouges() == ["e07.csv"]
     f._basculer_rouge(f.liste_fichiers.liste.item(f.dossier.fichiers.index("e07.csv")))
     assert rouges() == [] and f.choix_rouge.currentText() == "Aucun"
+
+
+def test_legende_commune_et_compacte(fenetre, monkeypatch):
+    f = fenetre
+    ajouter_essais(f, 45)
+    f.creer_config("A")
+    f.ajouter_serie(["P", "Q"])
+    f.onglets.setCurrentIndex(0)
+    choisir_graphes(f, "P", "Q")
+    assert len(legende(f)) == 45  # une ligne par fichier, pas une par graphe
+    cliquer_legende(f, "e01")
+    assert [cs[1].element.isVisible() for cs in f.graphes._courbes.values()] == [False, False]
+    f.graphes.legende.survolee.emit("e40.csv")
+    assert all(cs[40].element.opacity() == 1 and cs[39].element.opacity() == 0.2
+               for cs in f.graphes._courbes.values())  # fmt: skip
+    f.graphes.legende.survolee.emit(None)
+    # Copie d'un graphe bas : la légende passe dessous si elle prend trop de largeur.
+    a_droite = f.graphes.image("P")
+    monkeypatch.setattr("post_csv.graphes.PART_LEGENDE", 0.1)
+    dessous = f.graphes.image("P")
+    assert dessous.width() < a_droite.width() and dessous.height() > a_droite.height()
+
+    f.onglets.setCurrentIndex(1)
+    composer(f, "", TEMPS, "P", "Q")
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
+    assert legende(f)[45:] == ["Capteurs", "P", "Q"]  # pas 90 lignes
+    cliquer_legende(f, "Q")
+    visibles = {c.capteur: c.element.isVisible() for cs in f.graphes._courbes.values() for c in cs}
+    assert visibles == {"P": True, "Q": False}
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(PAR_FICHIER))
+    assert legende(f) == ["P", "Q"]
+    cocher(f.liste_fichiers, "e00.csv")
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
+    assert legende(f) == ["e00", "P", "Q"]
