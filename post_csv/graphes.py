@@ -306,6 +306,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             axe = cadre.getAxis(cote)
             axe.enableAutoSIPrefix(False)  # garder les unités du fichier
             axe.setTextPen(ENCRE_CLAIRE)
+            # Place fixe d'un graphe à l'autre, sinon le titre peut chevaucher les graduations.
+            axe.setStyle(autoReduceTextSpace=False)
             if titre:
                 axe.setLabel(html.escape(titre), color=ENCRE)
 
