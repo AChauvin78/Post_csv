@@ -41,7 +41,7 @@ Les deux choix sont indépendants : changer de configuration garde les fichiers,
 
 Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les essais de la machine 1.
 
-- **Créer** : cocher les fichiers, puis « Enregistrer le groupe… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
+- **Créer** : cocher les fichiers, puis « Gérer les groupes > Enregistrer les fichiers cochés… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
 - **Mettre à jour** : le choisir, cocher ou décocher des fichiers, puis l'enregistrer sous le même nom. Un nouveau CSV n'est pas ajouté tout seul.
 
 - **Comparer…** : cocher ce qu'on veut voir ensemble, sans rien enregistrer.
@@ -68,6 +68,8 @@ Seuls les fichiers cochés et les groupes qui en contiennent une partie sont pro
 Le lissage est appliqué avant le calcul. Le choix est retenu pour ce dossier sur ce PC, et la bande se retrouve dans les images copiées et exportées.
 
 ### Configurations de graphes
+
+Le bouton « Gérer », à côté du choix de la configuration :
 
 - **Nouvelle…** crée une configuration vide, **Dupliquer…** reprend les graphes de celle affichée.
 - **Enregistrer les temps** : retrouver les limites de temps et le recalage actuels à chaque fois que cette configuration est choisie.

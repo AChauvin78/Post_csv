@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -71,6 +70,7 @@ from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
 from .style import ROUGE, habiller, icone, nuance
 from .widgets import (
+    BoutonMenu,
     ListeACocher,
     ZoneDefilante,
     carte,
@@ -78,9 +78,11 @@ from .widgets import (
     etirer,
     ligne,
     liste_cherchable,
+    ouvrir,
     titre,
 )
 
+CHEMIN_MAX = 245  # caractères, avec une marge pour l'extension et le numéro
 PERIODE_AUTO_MS = 2000
 # Configurations toujours proposées, jamais enregistrées.
 CONFIG_AUTO = "Tous les capteurs selon le temps"
@@ -93,9 +95,10 @@ AUCUN_ROUGE = ("", "")
 SANS_DONNEES = Qt.ItemDataRole.UserRole  # graphe sans capteur dans les fichiers cochés
 
 
-def nom_de_fichier(texte: str) -> str:
+def nom_de_fichier(texte: str, longueur: int = 100) -> str:
     """Retire les caractères interdits par Windows : « m3/h » devient « m3-h »."""
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texte)[:100].strip(" .") or "sans nom"
+    nom = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texte)
+    return nom[: min(100, max(20, longueur))].strip(" .") or "sans nom"
 
 
 def choix_axe_x() -> QComboBox:
@@ -524,12 +527,19 @@ class FenetrePrincipale(QMainWindow):
         reference.setStretch(1, 1)
         self.remarque_bande = QLabel(wordWrap=True, visible=False)
         self.remarque_bande.setObjectName("aide")
-        self.bouton_groupe = habiller(QPushButton("Enregistrer le groupe…"), "enregistrer")
-        self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
-        self.bouton_groupe.clicked.connect(self._demander_groupe)
-        self.bouton_supprimer_groupe = habiller(QPushButton("Supprimer"), "supprimer")
-        self.bouton_supprimer_groupe.setToolTip("Supprimer le groupe choisi, sans toucher aux CSV")
-        self.bouton_supprimer_groupe.clicked.connect(self._supprimer_groupe)
+        self.menu_groupes = BoutonMenu("Gérer les groupes")
+        self.action_groupe = self.menu_groupes.ajouter(
+            "Enregistrer les fichiers cochés…",
+            "enregistrer",
+            self._demander_groupe,
+            "Retrouver ces fichiers d'un coup, sous un nom de groupe",
+        )
+        self.action_supprimer_groupe = self.menu_groupes.ajouter(
+            "Supprimer le groupe choisi",
+            "supprimer",
+            self._supprimer_groupe,
+            "Les CSV ne sont pas touchés",
+        )
 
         self.onglets = QTabWidget()
         self.onglets.addTab(self._creer_onglet_configuration(), "Configuration")
@@ -537,15 +547,17 @@ class FenetrePrincipale(QMainWindow):
         for i in range(self.onglets.count()):
             self.onglets.widget(i).layout().setContentsMargins(3, 9, 3, 3)
 
-        fichiers = QGroupBox("Fichiers", flat=True)
+        fichiers = QWidget()
+        entete = ligne(titre("Fichiers"), self.menu_groupes)
+        entete.setStretch(0, 1)
         colonne(
             fichiers,
+            entete,
             groupes,
             self.liste_fichiers,
             rouge,
             reference,
             self.remarque_bande,
-            etirer(ligne(self.bouton_groupe, self.bouton_supprimer_groupe)),
         )
         fichiers.layout().setContentsMargins(3, 4, 3, 3)
 
@@ -592,22 +604,28 @@ class FenetrePrincipale(QMainWindow):
     def _creer_onglet_configuration(self) -> QWidget:
         self.choix_config = QComboBox(placeholderText="Aucune configuration")
         self.choix_config.currentIndexChanged.connect(self._charger_config)
-        nouvelle = habiller(QPushButton("Nouvelle…"), "ajouter")
-        nouvelle.clicked.connect(lambda: self._demander_nouvelle_config())
-        self.bouton_dupliquer = habiller(QPushButton("Dupliquer…"), "dupliquer")
-        self.bouton_dupliquer.setToolTip(
-            "Nouvelle configuration avec le même contenu"
+        self.choix_config.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.bouton_dupliquer.clicked.connect(
-            lambda: self._demander_nouvelle_config(self._config().graphes)
+        self.menu_config = BoutonMenu("Gérer")
+        self.menu_config.ajouter("Nouvelle…", "ajouter", lambda: self._demander_nouvelle_config())
+        self.action_dupliquer = self.menu_config.ajouter(
+            "Dupliquer…",
+            "dupliquer",
+            lambda: self._demander_nouvelle_config(self._config().graphes),
+            "Nouvelle configuration avec le même contenu",
         )
-        self.bouton_memoriser = habiller(QPushButton("Enregistrer les temps"), "enregistrer")
-        self.bouton_memoriser.setToolTip(
-            "Retrouver les limites de temps et le recalage actuels en choisissant cette configuration"
+        self.action_memoriser = self.menu_config.ajouter(
+            "Enregistrer les temps",
+            "enregistrer",
+            self.memoriser_config,
+            "Retrouver les limites de temps et le recalage actuels en choisissant cette configuration",
         )
-        self.bouton_memoriser.clicked.connect(self.memoriser_config)
-        self.bouton_supprimer_config = habiller(QPushButton("Supprimer"), "supprimer")
-        self.bouton_supprimer_config.clicked.connect(self._supprimer_config)
+        self.action_supprimer_config = self.menu_config.ajouter(
+            "Supprimer", "supprimer", self._supprimer_config
+        )
+        choix = ligne(self.choix_config, self.menu_config)
+        choix.setStretch(0, 1)
 
         self.liste_graphes = QListWidget()
         self.liste_graphes.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -631,9 +649,7 @@ class FenetrePrincipale(QMainWindow):
 
         return colonne(
             QWidget(),
-            self.choix_config,
-            ligne(nouvelle, self.bouton_dupliquer),
-            ligne(self.bouton_memoriser, self.bouton_supprimer_config),
+            choix,
             self.titre_liste,
             self.liste_graphes,
             aide,
@@ -948,7 +964,7 @@ class FenetrePrincipale(QMainWindow):
             self._tracer()
 
         legende = self.graphes.legende
-        EditionCourbes(self, self._styles, lambda: legende.entrees, tracer, cles).exec()
+        ouvrir(EditionCourbes(self, self._styles, lambda: legende.entrees, tracer, cles))
 
     def _regler_lissage(self) -> None:
         def appliquer(lissages: dict[str, float]) -> None:
@@ -960,9 +976,11 @@ class FenetrePrincipale(QMainWindow):
         fichiers = self.liste_fichiers.coches()
         temps = self.dossier.charger(fichiers[0]).get(TEMPS, np.array([])) if fichiers else np.array([])
         cadence = float(np.median(np.diff(temps))) if len(temps) > 1 else np.nan
-        ReglageLissage(
-            self, self._lissages, self.dossier.capteurs, affiches, cadence, appliquer
-        ).exec()
+        ouvrir(
+            ReglageLissage(
+                self, self._lissages, self.dossier.capteurs, affiches, cadence, appliquer
+            )
+        )
 
     def _ouvrir_calcules(self) -> None:
         if not self.dossier or self.calcules is None:
@@ -981,7 +999,7 @@ class FenetrePrincipale(QMainWindow):
                 if capteur in (g.x, *g.y)
             ]
 
-        EditionCalcules(self, self.calcules, self.dossier, changer, graphes_utilisant).exec()
+        ouvrir(EditionCalcules(self, self.calcules, self.dossier, changer, graphes_utilisant))
 
     def _proposer_origines(self, reperes: Iterable[str]) -> None:
         """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
@@ -1027,6 +1045,8 @@ class FenetrePrincipale(QMainWindow):
         self._tracer()
 
     def _actualiser_si_besoin(self) -> None:
+        if QApplication.mouseButtons():
+            return  # ne pas retracer un graphe que l'on déplace : au prochain passage
         try:
             if self.dossier and (self.dossier.a_change() or self.dossier.erreurs):
                 self.actualiser()
@@ -1325,7 +1345,7 @@ class FenetrePrincipale(QMainWindow):
             elif not self.liste_y.coches():
                 return "Cochez un ou plusieurs capteurs pour l'axe Y."
         elif not self._config():
-            return f"Créez une configuration avec « Nouvelle… », puis ajoutez-y des {mot}s."
+            return f"Créez une configuration avec « Gérer », « Nouvelle… », puis ajoutez-y des {mot}s."
         elif not self._config().graphes:
             return f"Cette configuration est vide : créez un {mot} par capteur, ou composez-en un avec « Ajouter… »."
         elif not self.liste_graphes.selectedItems():
@@ -1390,9 +1410,9 @@ class FenetrePrincipale(QMainWindow):
             bool(self.liste_fichiers.coches() and affichee and affichee.graphes)
         )
         self.bouton_basculer.setEnabled(bool(self._capteurs_affiches()))
-        self.bouton_memoriser.setEnabled(config is not None)
-        self.bouton_dupliquer.setEnabled(modifiable and self._config() is not None)
-        self.bouton_supprimer_config.setEnabled(config is not None)
+        self.action_memoriser.setEnabled(config is not None)
+        self.action_dupliquer.setEnabled(modifiable and self._config() is not None)
+        self.action_supprimer_config.setEnabled(config is not None)
         self.bouton_modifier.setEnabled(config is not None and nb == 1)
         self.bouton_par_capteur.setEnabled(
             modifiable and bool(self.dossier.capteurs)
@@ -1685,10 +1705,10 @@ class FenetrePrincipale(QMainWindow):
         )
         self.choix_groupe.setEnabled(self.choix_groupe.count() > 0)
         self.bouton_comparer.setEnabled(bool(self.dossier) and len(self.dossier.fichiers) > 1)
-        self.bouton_groupe.setEnabled(
+        self.action_groupe.setEnabled(
             self.groupes is not None and bool(self.liste_fichiers.coches())
         )
-        self.bouton_supprimer_groupe.setEnabled(bool(actuel))
+        self.action_supprimer_groupe.setEnabled(bool(actuel))
 
     def _comparaison(self) -> list[str]:
         """Noms des groupes comparés et des fichiers seuls face à eux ; vide sans groupe."""
@@ -1701,7 +1721,7 @@ class FenetrePrincipale(QMainWindow):
             seuls = []
         groupes = self.groupes.noms if self.groupes else []
         choix = ChoixComparaison(self, groupes, self.dossier.fichiers, self._compares, seuls)
-        if choix.exec():
+        if ouvrir(choix):
             self.comparer(choix.groupes.coches(), choix.fichiers.coches())
 
     def comparer(self, groupes: list[str], seuls: Iterable[str] = ()) -> None:
@@ -1773,7 +1793,9 @@ class FenetrePrincipale(QMainWindow):
             menu = QMenu(liste)
             deja = self._rouge == (FICHIER, element.text())
             action = menu.addAction("Ne plus mettre en rouge" if deja else "Mettre en rouge")
-            if menu.exec(liste.viewport().mapToGlobal(position)) is action:
+            choisie = menu.exec(liste.viewport().mapToGlobal(position))
+            menu.deleteLater()
+            if choisie is action:
                 self._basculer_rouge(element)
 
     def _basculer_rouge(self, element: QListWidgetItem) -> None:
@@ -2089,11 +2111,11 @@ class FenetrePrincipale(QMainWindow):
             return
         if self._histogramme:
             serie = SerieHistogrammes(self, self._capteurs_disponibles(), self._config().graphes)
-            if serie.exec():
+            if ouvrir(serie):
                 self._ajouter_a_la_config(serie.choisis())
             return
         choix = ChoixCapteurs(self, self._capteurs_disponibles(), self._config().graphes)
-        if choix.exec():
+        if ouvrir(choix):
             self.ajouter_serie(choix.liste.coches(), choix.x(), choix.points.isChecked())
 
     def ajouter_serie(self, capteurs: list[str], x: str = TEMPS, points: bool = False) -> None:
@@ -2163,7 +2185,7 @@ class FenetrePrincipale(QMainWindow):
         message = QMessageBox(QMessageBox.Icon.Information, "Export", texte, parent=self)
         ouvrir = message.addButton("Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
         message.addButton(QMessageBox.StandardButton.Close).setText("Fermer")
-        message.exec()
+        ouvrir(message)
         if message.clickedButton() is ouvrir:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(dossier)))
 
@@ -2174,7 +2196,9 @@ class FenetrePrincipale(QMainWindow):
         """
         graphes, fichiers = self._config().graphes, self.liste_fichiers.coches()
         groupe = " + ".join(self._comparaison()) or self._groupe_actuel() or f"{len(fichiers)} fichiers"
-        base = nom_de_fichier(f"{self.choix_config.currentText()} - {groupe}")
+        # Windows n'ouvre pas un fichier dont le chemin complet dépasse 259 caractères.
+        place = CHEMIN_MAX - len(str(parent.absolute()))
+        base = nom_de_fichier(f"{self.choix_config.currentText()} - {groupe}", place // 2)
         dossier, n = parent / base, 2
         while dossier.exists():  # ne jamais écraser un export précédent
             dossier, n = parent / f"{base} ({n})", n + 1
@@ -2190,12 +2214,13 @@ class FenetrePrincipale(QMainWindow):
         self._minuterie.stop()  # pas de relecture des CSV pendant l'export
         nb, sans_donnees = 0, []
         chiffres = len(str(len(graphes)))
+        place = CHEMIN_MAX - len(str(dossier.absolute())) - chiffres
         try:
             for i, graphe in enumerate(graphes):
                 avancement.setValue(i)
                 if avancement.wasCanceled():
                     break
-                nom = str(dossier / f"{i + 1:0{chiffres}d} - {nom_de_fichier(graphe.nom)}.png")
+                nom = str(dossier / f"{i + 1:0{chiffres}d} - {nom_de_fichier(graphe.nom, place)}.png")
                 exporter = self._exporter_histogramme if self._histogramme else self._exporter_graphe
                 if not exporter(zone, graphe, fichiers, nom):
                     sans_donnees.append(graphe.nom)
@@ -2203,7 +2228,8 @@ class FenetrePrincipale(QMainWindow):
                 nb += 1
         finally:
             avancement.close()
-            zone.close()
+            avancement.deleteLater()
+            zone.liberer()
             if self.auto.isChecked():
                 self._minuterie.start()
         return dossier, nb, sans_donnees

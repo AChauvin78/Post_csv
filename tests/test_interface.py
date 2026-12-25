@@ -1,14 +1,16 @@
 """Pilote la vraie fenêtre, sans l'afficher à l'écran."""
 
+import gc
 import json
 
 import pytest
 
 import post_csv  # noqa: F401  (à importer avant PySide6)
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+import pyqtgraph as pg
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QClipboard, QImage, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 from post_csv.capteurs import EditionCalcules, ReglageLissage
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe, Histogramme
@@ -274,7 +276,7 @@ def test_dupliquer_pour_une_autre_machine(fenetre, monkeypatch):
     monkeypatch.setattr(
         "post_csv.fenetre.QInputDialog.getText", lambda *_: ("Machine B", True)
     )
-    f.bouton_dupliquer.click()
+    f.action_dupliquer.trigger()
     assert f.choix_config.currentText() == "Machine B"
     assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}
 
@@ -293,9 +295,9 @@ def test_groupes_de_fichiers(fenetre, monkeypatch):
 
     def saisir(nom):
         monkeypatch.setattr("post_csv.fenetre.QInputDialog.getItem", lambda *_: (nom, True))
-        f.bouton_groupe.click()
+        f.action_groupe.trigger()
 
-    assert not f.bouton_groupe.isEnabled()
+    assert not f.action_groupe.isEnabled()
     cocher(f.liste_fichiers, "a.csv")
     composer(f, "", TEMPS, "P")
     saisir("Machine 1")
@@ -319,7 +321,7 @@ def test_groupes_de_fichiers(fenetre, monkeypatch):
     assert f.choix_groupe.currentText() == "Machine 1"
 
     # Supprimer le groupe ne décoche pas les fichiers.
-    f.bouton_supprimer_groupe.click()
+    f.action_supprimer_groupe.trigger()
     f.ouvrir_dossier(f.dossier.dossier)
     assert f.groupes.noms == ["Machine 2"]
     assert f.liste_fichiers.coches() == ["a.csv", "b.csv"]
@@ -332,7 +334,7 @@ def test_groupes_illisibles_ne_sont_pas_ecrases(fenetre, monkeypatch):
     monkeypatch.setattr("post_csv.fenetre.QMessageBox.warning", lambda *_: None)
     f.ouvrir_dossier(f.dossier.dossier)
     cocher(f.liste_fichiers, "a.csv")
-    assert not f.bouton_groupe.isEnabled()
+    assert not f.action_groupe.isEnabled()
     assert chemin.read_text() == "{abime"
 
 
@@ -388,12 +390,13 @@ def test_configuration_automatique(fenetre):
     f = fenetre
     f.onglets.setCurrentIndex(0)
     assert f.choix_config.currentText() == CONFIG_AUTO  # aucune configuration enregistrée
-    assert not f.bouton_memoriser.isEnabled() and not f.bouton_retirer.isEnabled()
+    assert not f.action_memoriser.isEnabled() and not f.bouton_retirer.isEnabled()
     cocher(f.liste_fichiers, "a.csv", "b.csv")
     vus = [courbes(f)]
-    while f.bouton_suivant.isEnabled():
+    for _ in range(2):
         f.bouton_suivant.click()
         vus.append(courbes(f))
+    assert not f.bouton_suivant.isEnabled()
     t = [0, 1, 2]
     assert vus == [
         {"P": [(t, [1, 2, 3]), (t, [4, 5, 6])]},
@@ -1565,3 +1568,101 @@ def test_bande_par_groupe_et_plusieurs_capteurs(famille, tmp_path, valeur):
     f.onglets.setCurrentIndex(0)
     f.choix_config.setCurrentText(CONFIG_AUTO)
     assert f.exporter_config(tmp_path)[1] >= 2
+
+
+def test_menus_de_gestion(fenetre, monkeypatch):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    noms = lambda bouton: [a.text() for a in bouton.menu().actions()]
+    assert noms(f.menu_config) == ["Nouvelle…", "Dupliquer…", "Enregistrer les temps", "Supprimer"]
+    assert noms(f.menu_groupes) == ["Enregistrer les fichiers cochés…", "Supprimer le groupe choisi"]
+    # Sans configuration enregistrée, il reste possible d'en créer une.
+    assert [a.isEnabled() for a in f.menu_config.menu().actions()] == [True, True, False, False]
+
+
+def test_deplacer_un_graphe_pendant_une_mise_a_jour(fenetre):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv")
+    cadre = next(iter(f.graphes._cadres.values()))
+    scene = f.graphes.scene()
+    scene.dragItem, scene.lastHoverEvent = cadre.vb, object()
+    scene.hoverItems[cadre.vb] = None
+    f.actualiser()
+    # Ces objets n'existent plus : pyqtgraph ne doit plus s'en servir.
+    assert scene.dragItem is None and scene.lastHoverEvent is None and not scene.hoverItems
+
+
+def test_export_et_dialogues_liberent_la_memoire(fenetre, tmp_path):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.creer_config("Mesures", f._config().graphes)
+
+    def restants():
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+        return (
+            sum(isinstance(o, pg.PlotItem) for o in gc.get_objects()),
+            len(f.findChildren(QDialog)),
+        )
+
+    avant = restants()
+    for _ in range(3):
+        f.exporter_config(tmp_path / "export")
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().accept())
+        f._regler_lissage()
+    assert restants() == avant
+
+
+def test_chemins_d_export_ouvrables_par_windows(fenetre, tmp_path):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.creer_config("C" * 150, [Graphe("G" * 150, TEMPS, ["P"], "superpose", False)])
+    parent = tmp_path / ("d" * max(1, 120 - len(str(tmp_path))))
+    dossier, nb, _ = f.exporter_config(parent)
+    images = list(dossier.iterdir())
+    assert nb == len(images) == 1 and len(str(images[0])) < 260
+
+
+def test_points_rouges_de_plusieurs_capteurs(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.onglets.setCurrentIndex(1)
+    f._remplir_composition(Graphe("", TEMPS, ["P", "Q"], "superpose", True))
+    f.mettre_en_rouge("fichier", "a.csv")
+    rouges = [e for e in f.graphes.legende.entrees if e.couleur == ROUGE and e.courbes]
+    assert len(rouges) == 2 and len({e.symbole for e in rouges}) == 2
+
+
+def test_trait_bruite_rapide_et_uniforme(fenetre):
+    """Segments : dix fois plus rapide. Mais pas quand le trait est estompé, ils se verraient."""
+    f = fenetre
+    for i in range(12):
+        (f.dossier.dossier / f"e{i}.csv").write_text("t,P\n0,1\n1,2\n2,1\n")
+    f.actualiser()
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, *(f"e{i}.csv" for i in range(12)))
+    c = f.graphes._courbes[next(iter(f.graphes._courbes))]
+    mode = lambda i: c[i].element.curve.opts["segmentedLineMode"]
+    largeur = c[1].element.opts["pen"].widthF()
+    assert mode(1) == "on"
+    f.graphes._mettre_en_avant(c[0].fichier)
+    assert (mode(0), mode(1)) == ("on", "off") and c[1].element.opts["pen"].widthF() == 1
+    f.graphes._mettre_en_avant(None)
+    assert mode(1) == "on" and c[1].element.opts["pen"].widthF() == largeur
+
+
+def test_vue_complete_apres_un_tres_fort_dezoom(fenetre):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv")
+    vue = next(iter(f.graphes._cadres.values())).vb
+    vue.updateAutoRange()
+    avant = vue.viewRange()
+    vue.scaleBy((1e8, 1e8))
+    QApplication.processEvents()
+    f.graphes.vue_complete()
+    vue.updateAutoRange()
+    assert sum(vue.viewRange(), []) == pytest.approx(sum(avant, []), rel=0.05, abs=0.05)

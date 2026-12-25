@@ -182,6 +182,24 @@ class ZoneBande(pg.GraphicsObject):
             peintre.drawPolygon(pg.functions.arrayToQPolygonF(*contour))
 
 
+class Trait(pg.PlotDataItem):
+    """Courbe dont l'étendue vient des mesures, et non de ce qui est dessiné.
+
+    Après un très fort dézoom, pyqtgraph ne dessine plus aucun point : sans cela, « Vue complète »
+    ne retrouverait plus la courbe.
+    """
+
+    def __init__(self, x: np.ndarray, y: np.ndarray, **options):
+        super().__init__(x, y, **options)
+        finis = [v[np.isfinite(v)] for v in (x, y)]
+        self._etendues = [(float(v.min()), float(v.max())) if len(v) else (None, None) for v in finis]
+
+    def dataBounds(self, ax, frac=1.0, orthoRange=None):
+        if frac < 1 or orthoRange is not None:
+            return super().dataBounds(ax, frac, orthoRange)
+        return self._etendues[ax]
+
+
 @dataclass
 class Aspect:
     """Style d'une courbe, automatique puis corrigé par les réglages faits à la main."""
@@ -210,6 +228,8 @@ class Courbe:
     bande: Bande | None = None  # moyenne d'un groupe, et non un essai
     zone: ZoneBande | None = None
     opacite: float = 1
+    segments: bool = False  # trait dessiné segment par segment : bien plus rapide s'il est bruité
+    estompee: bool = False  # derrière la courbe survolée
 
     def montrer(self, visible: bool) -> None:
         for element in filter(None, (self.element, self.zone)):
@@ -397,6 +417,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._bande, self._nom_groupe = bande, nom_groupe
         self.attribuer(fichiers, groupes, seuls, rouges, nom_rouge, styles)
         self._graphes = {g.nom: g for g in graphes}
+        self._oublier_souris()
         self.clear()
         self._cadres, self._courbes = {}, {}
         manquants, a_placer = [], []
@@ -419,6 +440,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             if cle in self._cadres and self._cadres[cle].vb.droite:
                 self._cadres[cle].vb.droite.setYRange(*plage, padding=0)
         return list(dict.fromkeys(manquants))
+
+    def _oublier_souris(self) -> None:
+        """pyqtgraph garde les objets survolés ou déplacés, que le nouveau tracé va supprimer."""
+        scene = self.scene()
+        scene.dragItem = scene.lastHoverEvent = None
+        scene.hoverItems.clear()
 
     def attribuer(
         self,
@@ -730,6 +757,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return Aspect(teinte, TRAITS_NOMMES.get(regle["trait"]) if "trait" in regle else trait)
         a = Aspect(teinte, trait, not graphe.points, "rond" if graphe.points else "")
         sens = self._sens_couleur(graphe)
+        if graphe.points and c.rouge and sens == COUPLE:  # ni couleur ni trait pour les distinguer
+            formes = list(SYMBOLES)
+            a.symbole = formes[self._numeros_capteurs[graphe.nom][c.capteur] % len(formes)]
         if self._separe(graphe):
             du_fichier = self._styles.get((FICHIER, c.fichier), {})
             du_capteur = self._styles.get((CAPTEUR, c.capteur), {})
@@ -887,6 +917,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             facteur = 1.5 if points else max(3, c.epaisseur + 1) / c.epaisseur
             c.grossir(finesse * facteur, finesse * 1.5)
             return
+        if c.estompee and c.segments:
+            c.grossir(1 / c.epaisseur, finesse)  # un pixel, rapide aussi sans les segments
+            return
         c.grossir(1 if c.rapide and not points else finesse, finesse)
 
     def _allonger(self, c: Courbe, cadre: pg.PlotItem) -> float:
@@ -939,12 +972,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             facteur = self._allonger(c, cadre) * 2 / min(c.epaisseur, 3)
             trait = [v * facteur for v in trait]
         stylo = pg.mkPen(a.couleur, width=c.epaisseur, dash=trait)
-        c.element = pg.PlotDataItem(c.x, c.y, connect="finite", pen=stylo)
+        c.element = Trait(c.x, c.y, connect="finite", pen=stylo)
         (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
         c.element.setZValue(self._plan(c))
         c.element.setOpacity(c.opacite)
-        if trait is None and (c.rouge or c.epaisseur > 2):
-            c.element.curve.setSegmentedLineMode("on")  # trait épais bien plus rapide à dessiner
+        # Transparents, les segments se verraient là où ils se recouvrent.
+        c.segments = trait is None and c.epaisseur > 1 and c.opacite == 1
+        if c.segments:
+            c.element.curve.setSegmentedLineMode("on")
         if c.x_croissant:
             # Affichage fluide des gros fichiers, sans perdre les pics.
             c.element.setClipToView(True)
@@ -1021,8 +1056,13 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 devant = c.fichier == fichier
                 efface = estomper and not devant and not c.rouge
                 c.element.setOpacity(0.2 if efface else 1 if devant else c.opacite)
+                change = efface != c.estompee
+                c.estompee = efface
+                if change and c.segments:
+                    c.element.curve.setSegmentedLineMode("off" if efface else "on")
                 if devant or c.fichier == ancien:
                     c.element.setZValue(10 if devant else self._plan(c))
+                if devant or c.fichier == ancien or (change and c.segments):
                     self._ajuster_trait(c, self._finesse, devant)
 
     def _montrer_plus_proche(self, cadre, nom_x: str, courbes: list[Courbe], position):
@@ -1100,6 +1140,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
     def reprendre_couleurs(self, autre: "ZoneGraphes") -> None:
         """Mêmes couleurs par fichier que dans l'autre zone."""
         self._numeros_fichiers = autre._numeros_fichiers
+
+    def liberer(self) -> None:
+        """Ferme une zone qui n'a servi qu'à un export."""
+        self.legende.remplir([])
+        self._cadres, self._courbes = {}, {}
+        self._proxy.disconnect()
+        self.close()
+        self.deleteLater()
 
     @property
     def nb_cadres(self) -> int:

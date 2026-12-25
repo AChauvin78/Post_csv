@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -13,13 +13,14 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from .style import ROUGE
+from .style import ROUGE, habiller, icone
 
 
 def liste_cherchable(infobulle: str) -> QComboBox:
@@ -143,6 +144,34 @@ class ListeACocher(QWidget):
                 e.setCheckState(etat)
         self.liste.blockSignals(False)
         self.modifiee.emit()
+
+
+class BoutonMenu(QPushButton):
+    """Bouton qui ouvre une liste d'actions."""
+
+    def __init__(self, texte: str):
+        super().__init__(texte)
+        habiller(self, genre="menu")
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        self.setMenu(menu)
+
+    def ajouter(self, texte: str, nom_icone: str, action, aide: str = "") -> QAction:
+        ajoutee = self.menu().addAction(icone(nom_icone), texte)
+        ajoutee.setToolTip(aide)
+        ajoutee.triggered.connect(lambda: action())
+        return ajoutee
+
+
+def ouvrir(fenetre) -> int:
+    """Ouvre une boîte de dialogue ou un message, et libère sa mémoire une fois fermée.
+
+    Sans cela, Qt la garde jusqu'à la fermeture de la fenêtre principale.
+    """
+    try:
+        return fenetre.exec()
+    finally:
+        fenetre.deleteLater()
 
 
 def carte(*contenu) -> QFrame:

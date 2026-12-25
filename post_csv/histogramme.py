@@ -330,6 +330,11 @@ class ZoneHistogrammes(QWidget):
             zone.remplir(*contenu)
         self.ajuster()
 
+    def liberer(self) -> None:
+        """Ferme une zone qui n'a servi qu'à un export."""
+        self.close()
+        self.deleteLater()
+
     def ajuster(self) -> None:
         cadre = self.parentWidget()
         for zone in self.zones:
