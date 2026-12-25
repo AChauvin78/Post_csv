@@ -58,7 +58,14 @@ from .configurations import (
 )
 from .donnees import TEMPS, DossierCsv
 from .edition import EditionCourbes
-from .graphes import AUTRES, ZoneGraphes, sans_extension
+from .graphes import (
+    AUTRES,
+    BANDE_ET_COURBES,
+    BANDE_SEULE,
+    ZoneGraphes,
+    bande_possible,
+    sans_extension,
+)
 from .histogramme import Ligne, Tableau, ZoneHistogrammes, ecrire_excel, tableau
 from .legende import largeur_colonne
 from .reperes import EXTREMITE, FIXE, Limite, instant
@@ -502,6 +509,21 @@ class FenetrePrincipale(QMainWindow):
         )
         rouge = ligne(QLabel("Mettre en rouge"), self.choix_rouge)
         rouge.setStretch(1, 1)
+        self.choix_bande = QComboBox()
+        self.choix_bande.addItem("Aucune", "")
+        self.choix_bande.addItem("À la place des essais", BANDE_SEULE)
+        self.choix_bande.addItem("Avec les essais", BANDE_ET_COURBES)
+        self.choix_bande.setToolTip(
+            "Résumer les essais par leur moyenne et une zone de ± 1 écart-type, à chaque instant.\n"
+            "Une bande par groupe comparé. Les essais en rouge ou comparés seuls n'y comptent pas.\n"
+            "Elle est plus claire là où il manque des essais, et s'arrête là où il reste moins de 3 essais, ou moins de la moitié du groupe."
+        )
+        self.choix_bande.currentIndexChanged.connect(self._changer_bande)
+        self.etiquette_bande = QLabel("Bande de référence")
+        reference = ligne(self.etiquette_bande, self.choix_bande)
+        reference.setStretch(1, 1)
+        self.remarque_bande = QLabel(wordWrap=True, visible=False)
+        self.remarque_bande.setObjectName("aide")
         self.bouton_groupe = habiller(QPushButton("Enregistrer le groupe…"), "enregistrer")
         self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
         self.bouton_groupe.clicked.connect(self._demander_groupe)
@@ -521,6 +543,8 @@ class FenetrePrincipale(QMainWindow):
             groupes,
             self.liste_fichiers,
             rouge,
+            reference,
+            self.remarque_bande,
             etirer(ligne(self.bouton_groupe, self.bouton_supprimer_groupe)),
         )
         fichiers.layout().setContentsMargins(3, 4, 3, 3)
@@ -843,6 +867,11 @@ class FenetrePrincipale(QMainWindow):
         self._rouge = tuple(rouge)
         self._styles = {tuple(cle): s for cle, s in self._lire_reglage("styles", [])}
         self._lissages = dict(self._lire_reglage("lissages", {}))
+        self.choix_bande.blockSignals(True)
+        self.choix_bande.setCurrentIndex(
+            max(0, self.choix_bande.findData(self._lire_reglage("bande", "")))
+        )
+        self.choix_bande.blockSignals(False)
         self._compares = [g for g in compares if self.groupes and g in self.groupes]
         self._seuls = [f for f in seuls if f in dossier.fichiers]
         self.liste_fichiers.remplir(dossier.fichiers, fichiers)
@@ -1077,8 +1106,40 @@ class FenetrePrincipale(QMainWindow):
             "limites": (self.debut.valeur(), self.fin.valeur(), origine),
             "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
             "lissages": self._lissages,
+            "bande": self.choix_bande.currentData(),
+            "nom_groupe": self._groupe_resume(),
             **self._attributions(),
         }
+
+    def _groupe_resume(self) -> str:
+        """Groupe formé par les fichiers cochés, avec ou sans ceux en rouge ; vide sinon."""
+        if not self.groupes or self._compares:
+            return ""
+        presents = set(self.dossier.fichiers)
+        reste = set(self.liste_fichiers.coches()) - self._fichiers_rouges()
+        exacts = (n for n in self.groupes.noms if set(self.groupes[n]) & presents == reste)
+        return self._groupe_actuel() or next(exacts, "")
+
+    def _changer_bande(self) -> None:
+        if self.dossier:
+            self._ecrire_reglage("bande", self.choix_bande.currentData())
+        self._tracer()
+
+    def _commenter_bande(self, graphes: list[Graphe]) -> None:
+        """Dit pourquoi une bande manque, ou ce qui la rend trompeuse."""
+        texte, possibles = "", [g for g in graphes if bande_possible(g)]
+        if self.choix_bande.currentData() and graphes and self.liste_fichiers.coches():
+            if not possibles:
+                texte = "Pas de bande ici : il faut un graphe selon le temps, avec les essais superposés."
+            elif not self.graphes.bandes:
+                texte = "Pas de bande ici : il faut au moins 3 essais à résumer, sans compter le rouge."
+            elif not self.origine.currentData():
+                texte = (
+                    "Attention : les essais ne sont pas recalés, la moyenne peut mélanger des instants "
+                    "différents. Choisir par exemple H0 dans « Recaler sur »."
+                )
+        self.remarque_bande.setText(texte)
+        self.remarque_bande.setVisible(bool(texte))
 
     def _attributions(self) -> dict:
         """Ce qui donne à chaque fichier sa couleur."""
@@ -1209,7 +1270,10 @@ class FenetrePrincipale(QMainWindow):
                 ),
             )
             self.reglages.setValue("origine", self.origine.currentData())
-        self.bouton_vue.setVisible(not histogramme)
+        for w in (self.bouton_vue, self.etiquette_bande, self.choix_bande):
+            w.setVisible(not histogramme)
+        if histogramme:
+            self.remarque_bande.hide()
         for w in (self.bouton_barres, self.bouton_tableau, self.action_excel):
             w.setVisible(histogramme)
         for w in (self.defilement, self.panneau_legende) if histogramme else (
@@ -1236,6 +1300,7 @@ class FenetrePrincipale(QMainWindow):
         manquants = [m for m in manquants if not m.startswith(prefixes)]
         self._annoter_listes(fichiers)
         self._maj_boutons()
+        self._commenter_bande(graphes)
 
         pret = bool(fichiers and graphes) and not self.graphes.vide
         self.bouton_copier.setEnabled(pret)

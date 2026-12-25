@@ -14,6 +14,7 @@ SYMBOLE = 24  # largeur réservée au trait ou à la pastille
 MARGE = 8
 NOM_MAX = 230  # au-delà, le milieu du nom est coupé
 MASQUE = "#b0b0b0"
+OPACITE_ZONE = 0.25  # bande de référence
 
 
 @dataclass(eq=False)
@@ -31,6 +32,7 @@ class Entree:
     titre: bool = False  # nom de groupe ou de graphe, en gras
     fichier: str | None = None
     courbes: list = field(default_factory=list)
+    zone: bool = False  # bande colorée autour du trait
 
     @property
     def visible(self) -> bool:
@@ -60,6 +62,10 @@ def hauteur_ligne(nb: int, hauteur: float) -> float:
 def dessiner_symbole(peintre: QPainter, e: Entree, ligne: QRectF, couleur: QColor) -> None:
     """Trait et point d'exemple, au début de la ligne."""
     centre = QPointF(ligne.x() + 9, ligne.center().y())
+    if e.zone:
+        claire = QColor(couleur)
+        claire.setAlphaF(OPACITE_ZONE)
+        peintre.fillRect(QRectF(centre.x() - 9, centre.y() - 6, 18, 12), claire)
     if e.ligne:
         stylo = QPen(couleur, min(e.epaisseur or (2.5 if e.trait is None else 1.5), 7))
         stylo.setCapStyle(Qt.PenCapStyle.FlatCap)
@@ -130,7 +136,7 @@ class Legende(QWidget):
         """Masque toutes les courbes de l'entrée, ou les remontre."""
         visible = not entree.visible
         for c in entree.courbes:
-            c.element.setVisible(visible)
+            c.montrer(visible)
         self.update()
 
     def paintEvent(self, _) -> None:
@@ -149,7 +155,8 @@ class Legende(QWidget):
             # Sur le nom d'un groupe : toutes ses courbes.
             siennes = set(entree.courbes)
             cles = [c for e in self.entrees if e.cles and siennes >= set(e.courbes) for c in e.cles]
-            self.a_regler.emit(cles)
+            if cles:  # une bande de référence n'a pas de style à régler
+                self.a_regler.emit(cles)
 
     def mouseMoveEvent(self, evenement) -> None:
         entree = self._entree(evenement.position().y())
@@ -157,7 +164,10 @@ class Legende(QWidget):
         self.setCursor(
             Qt.CursorShape.PointingHandCursor if cliquable else Qt.CursorShape.ArrowCursor
         )
-        self.setToolTip(f"{entree.nom}\nCliquer pour masquer ou afficher, clic droit pour changer son style" if cliquable else "")
+        aide = "Cliquer pour masquer ou afficher"
+        if cliquable and not entree.zone:
+            aide += ", clic droit pour changer son style"
+        self.setToolTip(f"{entree.nom}\n{aide}" if cliquable else "")
         self.survolee.emit(entree.fichier if entree and entree.visible else None)
 
     def leaveEvent(self, evenement) -> None:

@@ -55,6 +55,18 @@ Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les es
 
 Seuls les fichiers cochés et les groupes qui en contiennent une partie sont proposés : si tout était en rouge, il n'y aurait plus rien à comparer.
 
+### Bande de référence
+
+« Bande de référence », sous la liste des fichiers, résume les essais au lieu de tracer toutes leurs courbes : une ligne pour leur moyenne à chaque instant, et une zone colorée de ± 1 écart-type entre les essais. Exemple : choisir le groupe de la machine 1, mettre en rouge l'essai à vérifier, recaler sur H0 et choisir « À la place des essais ». Là où le rouge sort de la zone, il s'écarte des autres. C'est un repère, pas une preuve de défaut : un essai normal en sort aussi par moments.
+
+- **Avec les essais** : garde aussi leurs courbes, plus pâles.
+- **Essais comptés** : les fichiers cochés, sauf celui ou ceux en rouge. En comparant des groupes, il y a une bande par groupe, et les fichiers comparés seuls n'y comptent pas.
+- **Essais de durées ou de cadences différentes** : chaque essai est interpolé entre ses mesures, jamais prolongé. La zone est plus claire là où il manque des essais : la moyenne peut y faire un saut quand un essai commence ou se termine. Elle s'arrête là où il reste moins de 3 essais, ou moins de la moitié du groupe. Passer la souris sur la moyenne donne le nombre d'essais.
+- **Recalage** : sans « Recaler sur », la moyenne peut mélanger des instants différents. La légende le signale, y compris dans les images.
+- Elle n'existe que pour les graphes selon le temps, avec les essais superposés. En fonction d'un autre capteur, l'axe X peut repasser plusieurs fois par la même valeur, et une moyenne n'aurait pas de sens clair.
+
+Le lissage est appliqué avant le calcul. Le choix est retenu pour ce dossier sur ce PC, et la bande se retrouve dans les images copiées et exportées.
+
 ### Configurations de graphes
 
 - **Nouvelle…** crée une configuration vide, **Dupliquer…** reprend les graphes de celle affichée.
@@ -148,7 +160,7 @@ Pour tester avec beaucoup de données (40 essais, 50 capteurs, environ 70 Mo) : 
 | `post_csv/donnees_format.py` | Détection de l'encodage et du séparateur |
 | `post_csv/reperes.py` | Temps d'intérêt et limites de temps |
 | `post_csv/configurations.py` | Enregistrement des configurations et des groupes de fichiers |
-| `post_csv/calculs.py` | Valeurs clés, lissage et formules |
+| `post_csv/calculs.py` | Valeurs clés, lissage, bande de référence et formules |
 | `post_csv/graphes.py` | Tracé des courbes |
 | `post_csv/histogramme.py` | Barres, tableau et export Excel |
 | `post_csv/capteurs.py` | Fenêtres « Grandeurs calculées » et « Lissage » |

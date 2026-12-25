@@ -3,15 +3,17 @@
 import html
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QTransform
 
+from .calculs import Bande, bande
 from .configurations import PAR_CAPTEUR, PAR_FICHIER, Graphe
 from .donnees import TEMPS
-from .legende import LIGNE_MIN, MARGE, Entree, Legende, dessiner, hauteur_ligne, largeur_colonne
+from .legende import LIGNE_MIN, MARGE, OPACITE_ZONE, Entree, Legende, dessiner, hauteur_ligne, largeur_colonne
 from .style import (
     ENCRE,
     ENCRE_CLAIRE,
@@ -42,6 +44,10 @@ REGLABLES_FICHIER = frozenset({"couleur", "epaisseur"})  # quand le trait désig
 REGLABLES_CAPTEUR = REGLABLES - REGLABLES_FICHIER
 AUTRES = "Autres fichiers"  # hors des groupes comparés
 SEUL = "\0"  # devant le nom d'un fichier comparé seul, pour ne pas le confondre avec un groupe
+BANDE = "\1"  # devant le nom d'un groupe, à la place d'un fichier : sa bande de référence
+BANDE_SEULE, BANDE_ET_COURBES = "seule", "avec"  # essais du groupe masqués, ou pâles derrière
+GRIS_BANDE = "#404040"  # sur des essais de toutes les couleurs
+OPACITE_ESSAIS = 0.35
 SEUIL_ESTOMPER = 6  # courbes par cadre : au-delà, le survol estompe les autres
 SEUIL_TRAIT_FIN = 20_000  # points par cadre : au-delà, un trait de 1 px est 30 fois plus rapide à dessiner
 
@@ -130,6 +136,52 @@ class NuagePoints(pg.PlotCurveItem):
         return x[indices], y[indices]
 
 
+class ZoneBande(pg.GraphicsObject):
+    """Moyenne ± écart-type. Plus claire là où des essais manquent, absente s'il en reste trop peu."""
+
+    def __init__(self, b: Bande, teinte: str):
+        super().__init__()
+        x, bas, haut = b.temps, b.moyenne - b.ecart, b.moyenne + b.ecart
+        self._x, self._bas, self._haut = x, bas, haut
+        self._etat = np.isfinite(bas) * (1 + (b.nombre == b.essais))  # 0 : rien, 1 : partiel, 2 : complet
+        self._teinte = QColor(teinte)
+        y0, y1 = float(np.nanmin(bas)), float(np.nanmax(haut))
+        self._cadre = QRectF(x[0], y0, x[-1] - x[0], y1 - y0)
+
+    def boundingRect(self) -> QRectF:
+        return self._cadre
+
+    def paint(self, peintre, *_) -> None:
+        t, largeur = peintre.worldTransform(), peintre.viewport().width()
+        if not t.m11():
+            return
+        # Seulement ce qui est visible, et les extrêmes de chaque pixel : le rendu est le même.
+        gauche, droite = -t.dx() / t.m11(), (largeur - t.dx()) / t.m11()
+        i, j = np.searchsorted(self._x, [gauche, droite])
+        n = max(1, (j - i) // max(largeur, 1))
+        i, j = max(0, i // n * n - n), min(len(self._x), j + n)
+        if j - i < 2:
+            return
+        x, bas, haut, etat = (v[i:j] for v in (self._x, self._bas, self._haut, self._etat))
+        if n > 1:
+            debuts = np.arange(0, j - i, n)
+            x = x[debuts]
+            bas, haut = np.fmin.reduceat(bas, debuts), np.fmax.reduceat(haut, debuts)
+            etat = np.where(np.isfinite(bas), np.maximum(np.minimum.reduceat(etat, debuts), 1), 0)
+        peintre.setRenderHint(QPainter.RenderHint.Antialiasing)
+        peintre.setPen(Qt.PenStyle.NoPen)
+        bords = [0, *(np.flatnonzero(np.diff(etat)) + 1), len(etat)]
+        for a, b in pairwise(bords):
+            if not etat[a]:
+                continue
+            self._teinte.setAlphaF(OPACITE_ZONE if etat[a] == 2 else OPACITE_ZONE / 2.5)
+            peintre.setBrush(self._teinte)
+            if b < len(etat) and etat[b]:
+                b += 1  # jusqu'à la partie suivante, sans fente
+            contour = np.concatenate([x[a:b], x[a:b][::-1]]), np.concatenate([bas[a:b], haut[a:b][::-1]])
+            peintre.drawPolygon(pg.functions.arrayToQPolygonF(*contour))
+
+
 @dataclass
 class Aspect:
     """Style d'une courbe, automatique puis corrigé par les réglages faits à la main."""
@@ -155,6 +207,13 @@ class Courbe:
     rapide: bool = False  # trait d'un pixel réel, pour les gros fichiers
     vue: pg.ViewBox | None = None  # celle de l'axe de gauche ou de droite
     rouge: bool = False  # mise en avant demandée : devant les autres
+    bande: Bande | None = None  # moyenne d'un groupe, et non un essai
+    zone: ZoneBande | None = None
+    opacite: float = 1
+
+    def montrer(self, visible: bool) -> None:
+        for element in filter(None, (self.element, self.zone)):
+            element.setVisible(visible)
 
     def grossir(self, facteur: float, facteur_marques: float = 1) -> None:
         """Les traits se mesurent en pixels réels : les adapter à la finesse de l'image."""
@@ -166,6 +225,11 @@ class Courbe:
             stylo = pg.mkPen(self.element.opts["pen"])
             stylo.setWidthF(self.epaisseur * facteur)
             self.element.setPen(stylo)
+
+
+def bande_possible(graphe: Graphe) -> bool:
+    """Une moyenne à chaque instant n'a de sens que pour des essais superposés selon le temps."""
+    return graphe.x == TEMPS and graphe.disposition != PAR_FICHIER
 
 
 def sans_extension(fichier: str) -> str:
@@ -294,6 +358,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         self._nom_rouge = ""
         self._titre_temps = TEMPS
         self._lissages: dict[str, float] = {}
+        self._bande, self._nom_groupe = "", ""
         self._proxy = pg.SignalProxy(
             self.scene().sigMouseMoved, rateLimit=40, slot=lambda args: self._survoler(args[0])
         )
@@ -313,10 +378,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         nom_rouge: str = "",
         styles: dict[tuple, dict] | None = None,
         lissages: dict[str, float] | None = None,
+        bande: str = "",
+        nom_groupe: str = "",
     ) -> list[str]:
         """Trace les graphes et renvoie les couples fichier / capteur sans données.
 
         `lissages` ({capteur: durée}) : capteurs déjà lissés dans `donnees`, à signaler.
+        `bande` : BANDE_SEULE ou BANDE_ET_COURBES pour résumer chaque groupe comparé, ou tous les
+        fichiers s'il n'y en a pas (`nom_groupe` les désigne), par sa moyenne et son écart-type.
         Voir `attribuer` pour les autres réglages.
         Le zoom est conservé d'un appel à l'autre, sauf si les limites temporelles changent.
         """
@@ -325,6 +394,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         zooms_droite = self._lire_zooms_droite() if garder else {}
         self._effacer_survol()
         self._limites, self._titre_temps, self._lissages = limites, titre_temps, lissages or {}
+        self._bande, self._nom_groupe = bande, nom_groupe
         self.attribuer(fichiers, groupes, seuls, rouges, nom_rouge, styles)
         self._graphes = {g.nom: g for g in graphes}
         self.clear()
@@ -333,6 +403,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         for graphe in graphes:
             nom = graphe.nom
             couples = [(f, c) for c in graphe.y for f in fichiers]
+            if bande and bande_possible(graphe):
+                couples = [(BANDE, c) for c in graphe.y] + couples
             self._numeros_capteurs.setdefault(nom, Attribution()).mettre_a_jour(graphe.y)
             self._numeros_couples.setdefault(nom, Attribution()).mettre_a_jour(couples)
             cadres, absents = self._grouper(graphe, fichiers, donnees)
@@ -475,7 +547,35 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             groupes.setdefault(cle, []).append(
                 Courbe(fichier, capteur, x, y, croissant, rouge=fichier in self._rouges)
             )
+        if self._bande and bande_possible(graphe):
+            for cle, courbes in groupes.items():
+                groupes[cle] = self._resumer(courbes, graphe)
         return groupes, manquants
+
+    def _resumer(self, courbes: list[Courbe], graphe: Graphe) -> list[Courbe]:
+        """Ajoute les bandes de référence, à la place des essais résumés ou devant eux.
+
+        Le rouge et les fichiers comparés seuls n'y comptent pas : ils s'y comparent.
+        """
+        familles: dict[tuple, list[Courbe]] = {}
+        for c in courbes:
+            groupe = (self._groupes or {}).get(c.fichier, AUTRES if self._groupes else "")
+            if not c.rouge and groupe != AUTRES and not groupe.startswith(SEUL):
+                familles.setdefault((groupe, c.capteur), []).append(c)
+        bandes, resumees = [], set()
+        for (groupe, capteur), siennes in familles.items():
+            if b := bande((c.x, c.y) for c in siennes):
+                bandes.append(Courbe(BANDE + groupe, capteur, b.temps, b.moyenne, True, bande=b))
+                resumees |= {id(c) for c in siennes}
+        for c in courbes:
+            c.opacite = OPACITE_ESSAIS if id(c) in resumees else 1
+        if self._bande == BANDE_SEULE:
+            courbes = [c for c in courbes if id(c) not in resumees]
+        return courbes + bandes
+
+    @property
+    def bandes(self) -> list[Courbe]:
+        return [c for courbes in self._courbes.values() for c in courbes if c.bande]
 
     def _ajouter_graphe(
         self, graphe: Graphe, groupes: dict[str, list[Courbe]], places: list[tuple]
@@ -501,6 +601,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 c.epaisseur = 1 if fin else 2
                 if c.rouge and rouges and not rouge_fin:
                     c.epaisseur = 3
+                if c.bande:
+                    c.epaisseur = 2 if self._bande == BANDE_SEULE else 3
                 c.rapide = c.epaisseur == 1
                 self._ajouter_courbe(cadre, c, graphe)
                 self._ajuster_trait(c, self._finesse)
@@ -593,6 +695,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return couleur(nc), None
         plusieurs = graphe.disposition != PAR_CAPTEUR and len(graphe.y) > 1
         trait = TRAITS[nc % len(TRAITS)] if plusieurs else None
+        if c.bande:
+            return self._teinte_bande(c, graphe), trait
         if c.rouge:
             return ROUGE, trait
         if sens != COUPLE:
@@ -601,6 +705,19 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             return self._teinte(c.fichier, len(graphe.y), graphe.y.index(c.capteur)), trait
         return couleur(self._numeros_couples[graphe.nom][c.fichier, c.capteur]), trait
 
+    def _teinte_bande(self, c: Courbe, graphe: Graphe) -> str:
+        """Couleur du groupe. Devant ses essais, une autre nuance que les leurs."""
+        groupe, seule = c.fichier.removeprefix(BANDE), self._bande == BANDE_SEULE
+        couple = self._sens_couleur(graphe) == COUPLE
+        if groupe:
+            rang = 0 if seule else sum(g == groupe for g in self._groupes.values())
+            if couple:
+                rang = rang * len(graphe.y) + graphe.y.index(c.capteur)
+            return nuance(self._numeros_groupes[groupe], len(self._numeros_groupes), rang)
+        if couple:
+            return couleur(self._numeros_couples[graphe.nom][BANDE, c.capteur])
+        return couleur(0) if seule else GRIS_BANDE
+
     def _separe(self, graphe: Graphe) -> bool:
         """Vrai si la couleur désigne le fichier et le trait le capteur, chacun sur sa ligne."""
         plusieurs = len(graphe.y) > 1 and graphe.disposition != PAR_CAPTEUR
@@ -608,6 +725,9 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
 
     def _aspect(self, c: Courbe, graphe: Graphe) -> Aspect:
         teinte, trait = self._style(c, graphe)
+        if c.bande:
+            regle = self._styles.get((CAPTEUR, c.capteur), {}) if self._separe(graphe) else {}
+            return Aspect(teinte, TRAITS_NOMMES.get(regle["trait"]) if "trait" in regle else trait)
         a = Aspect(teinte, trait, not graphe.points, "rond" if graphe.points else "")
         sens = self._sens_couleur(graphe)
         if self._separe(graphe):
@@ -672,7 +792,21 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                         )
             entrees += [Entree(titre, titre=True)] if titre and lignes else []
             entrees += lignes
+        toutes = [c for courbes in par_graphe.values() for c in courbes]
+        if any(c.bande for c in toutes):
+            entrees += [Entree(note, ligne=False) for note in self._notes_bande(toutes)]
         return entrees
+
+    def _notes_bande(self, courbes: list[Courbe]) -> list[str]:
+        """Comment lire la bande : dans la légende, donc aussi dans les images."""
+        notes = ["Zone : ± 1 écart-type"]
+        if any(c.bande and (c.bande.nombre < c.bande.essais).any() for c in courbes):
+            notes.append("Clair : essais incomplets")
+        if any(c.rouge for c in courbes):
+            notes.append("Rouge exclu de la moyenne")
+        if self._titre_temps == TEMPS:
+            notes.append("Attention : essais non recalés")
+        return notes
 
     @staticmethod
     def _cote(c: Courbe) -> str:
@@ -690,9 +824,11 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         separe = all(self._separe(self._graphes[n]) for n in noms)
         for c in courbes:
             groupe = (self._groupes or {}).get(c.fichier, AUTRES) if self._groupes else ""
+            groupe = c.fichier.removeprefix(BANDE) if c.bande else groupe
             section = "" if c.rouge else groupe
             sections.setdefault(section, []).append(c)
             nom = self._nom_rouge if c.rouge else sans_extension(c.fichier)
+            nom = c.fichier if c.bande else nom
             capteur = c.capteur if avec_capteur else ""
             cle = (section, nom, capteur)
             if cle not in lignes:
@@ -700,6 +836,10 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                 a = self._aspect(c, graphe)
                 if self._separe(graphe):  # le trait et les points sont sur la ligne du capteur
                     a.trait, a.ligne, a.symbole = None, True, ""
+                if c.bande:  # le même groupe peut avoir moins d'essais pour certains capteurs
+                    nb = sorted({b.bande.essais for b in courbes if b.bande and b.fichier == nom
+                                 and capteur in ("", b.capteur)})  # fmt: skip
+                    nom = f"Moyenne de {' à '.join(map(str, dict.fromkeys((nb[0], nb[-1]))))} essais"
                 lignes[cle] = Entree(
                     f"{nom} · {self._nommer(capteur)}{self._cote(c)}" if capteur else nom,
                     a.couleur,
@@ -709,11 +849,12 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
                     a.epaisseur,
                     reglables=(REGLABLES_FICHIER if separe else REGLABLES)
                     - ({"couleur"} if c.rouge else set()),
+                    zone=c.bande is not None,
                     fichier=c.fichier,
                 )
             entree = lignes[cle]
             reglee = (COUPLE, c.fichier, c.capteur) if avec_capteur else (FICHIER, c.fichier)
-            if reglee not in entree.cles:
+            if reglee not in entree.cles and not c.bande:
                 entree.cles += (reglee,)
             entree.courbes.append(c)
             if entree.fichier != c.fichier:
@@ -726,10 +867,17 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             if section and not section.startswith(SEUL):
                 teinte = self.couleur_groupe(section)
                 entrees.append(Entree(section, teinte, titre=True, courbes=sections[section]))
-            entrees += sorted(
-                siennes,
-                key=lambda e: (not e.courbes[0].rouge, self._fichiers.index(e.courbes[0].fichier)),
+            siennes.sort(
+                key=lambda e: (
+                    not e.courbes[0].rouge,
+                    not e.zone,
+                    0 if e.zone else self._fichiers.index(e.courbes[0].fichier),
+                )
             )
+            if not section and self._nom_groupe and any(e.zone for e in siennes):
+                premiere = next(i for i, e in enumerate(siennes) if e.zone)
+                siennes.insert(premiere, Entree(self._nom_groupe, titre=True))
+            entrees += siennes
         return entrees
 
     def _ajuster_trait(self, c: Courbe, finesse: float, devant: bool = False) -> None:
@@ -768,16 +916,23 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         """Ordre d'affichage : le rouge devant, puis les fichiers seuls, sous la courbe survolée."""
         if c.rouge:
             return 5
+        if c.bande:
+            return 4
         return 3 if (self._groupes or {}).get(c.fichier, "").startswith(SEUL) else 0
 
     def _ajouter_courbe(self, cadre: pg.PlotItem, c: Courbe, graphe: Graphe) -> None:
         a = self._aspect(c, graphe)
+        if c.bande:
+            c.zone = ZoneBande(c.bande, a.couleur)
+            c.zone.setZValue(-5)
+            (cadre if c.vue is cadre.vb else c.vue).addItem(c.zone)
         trait = a.trait
         if a.epaisseur:
             c.epaisseur, c.rapide = a.epaisseur, False
         if not a.ligne:
             c.element = NuagePoints(c.x, c.y, a.couleur, a.symbole, a.taille)
             c.element.setZValue(self._plan(c))
+            c.element.setOpacity(c.opacite)
             (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
             return
         if trait:
@@ -787,6 +942,7 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         c.element = pg.PlotDataItem(c.x, c.y, connect="finite", pen=stylo)
         (cadre if c.vue is cadre.vb else c.vue).addItem(c.element)
         c.element.setZValue(self._plan(c))
+        c.element.setOpacity(c.opacite)
         if trait is None and (c.rouge or c.epaisseur > 2):
             c.element.curve.setSegmentedLineMode("on")  # trait épais bien plus rapide à dessiner
         if c.x_croissant:
@@ -863,7 +1019,8 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
             estomper = estomper and any(c.fichier == fichier for c in courbes)
             for c in courbes:
                 devant = c.fichier == fichier
-                c.element.setOpacity(0.2 if estomper and not devant and not c.rouge else 1)
+                efface = estomper and not devant and not c.rouge
+                c.element.setOpacity(0.2 if efface else 1 if devant else c.opacite)
                 if devant or c.fichier == ancien:
                     c.element.setZValue(10 if devant else self._plan(c))
                     self._ajuster_trait(c, self._finesse, devant)
@@ -896,8 +1053,14 @@ class ZoneGraphes(pg.GraphicsLayoutWidget):
         (x0, x1), (y0, y1) = c.vue.viewRange()
         groupe = (self._groupes or {}).get(c.fichier, SEUL)
         groupe = "" if groupe.startswith(SEUL) else f"  ({groupe})"
+        titre, valeur = f"{c.fichier}{groupe}", f"{y:.6g}"
+        if c.bande:
+            nom = c.fichier.removeprefix(BANDE) or self._nom_groupe
+            titre = f"Moyenne de {c.bande.nombre[i]} essais sur {c.bande.essais}"
+            titre += f"  ({nom})" if nom else ""
+            valeur += f" ± {c.bande.ecart[i]:.3g}"
         texte = pg.TextItem(
-            f"{c.fichier}{groupe}\n{self._nommer(c.capteur)} = {y:.6g}\n{self._titre_x(nom_x)} = {x:.6g}",
+            f"{titre}\n{self._nommer(c.capteur)} = {valeur}\n{self._titre_x(nom_x)} = {x:.6g}",
             color=ENCRE, fill=pg.mkBrush(255, 255, 255, 235), border=pg.mkPen("#c8c8c8"),
             anchor=(1.05 if x > (x0 + x1) / 2 else -0.05, -0.1 if y > (y0 + y1) / 2 else 1.1),
         )  # fmt: skip

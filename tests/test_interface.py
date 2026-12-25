@@ -1443,3 +1443,125 @@ def test_basculer_entre_courbes_et_histogramme(fenetre):
     # Rien d'affiché : rien à transposer.
     histogramme(f)
     assert not f.bouton_basculer.isEnabled()
+
+
+@pytest.fixture
+def famille(fenetre):
+    """Quatre essais e1 à e4 (P = numéro + temps), décalés selon H0, cochés et recalés."""
+    dossier = fenetre.dossier.dossier
+    for n in range(1, 5):
+        lignes = [f"{t + n},{n + t},{10 * n}" for t in range(5)]
+        (dossier / f"e{n}.csv").write_text("\n".join(["t,P,Q", *lignes]))
+    (dossier / "H0.csv").write_text("\n".join(f"e{n},{n}" for n in range(1, 5)))
+    fenetre.actualiser()
+    fenetre.origine.setCurrentIndex(fenetre.origine.findData("H0"))
+    cocher(fenetre.liste_fichiers, *(f"e{n}.csv" for n in range(1, 5)))
+    cocher(fenetre.liste_y, "P")
+    return fenetre
+
+
+def choisir_bande(f, valeur):
+    f.choix_bande.setCurrentIndex(f.choix_bande.findData(valeur))
+
+
+def test_bande_de_reference(famille, tmp_path):
+    f = famille
+    f.mettre_en_rouge("fichier", "e4.csv")
+    choisir_bande(f, "seule")
+    # Le rouge reste tracé, sans compter dans la moyenne.
+    t = [0, 1, 2, 3, 4]
+    assert courbes(f)["P"] == [(t, [4, 5, 6, 7, 8]), (t, [2, 3, 4, 5, 6])]
+    (b,) = f.graphes.bandes
+    assert b.bande.ecart.tolist() == [1] * 5 and b.bande.essais == 3
+    assert legende(f) == [
+        "e4", "Moyenne de 3 essais", "Zone : ± 1 écart-type", "Rouge exclu de la moyenne"
+    ]  # fmt: skip
+    assert f.remarque_bande.isHidden()
+
+    choisir_bande(f, "avec")
+    assert len(courbes(f)["P"]) == 5
+    assert "e1" in legende(f)
+    teintes = [e.couleur for e in f.graphes.legende.entrees if e.courbes]
+    assert len(set(teintes)) == len(teintes)
+
+    # Masquer la ligne masque aussi la zone, à l'écran comme dans l'image.
+    b = f.graphes.bandes[0]
+    avec = f.graphes.image()
+    cliquer_legende(f, "Moyenne de 3 essais")
+    assert not b.element.isVisible() and not b.zone.isVisible()
+    assert f.graphes.image() != avec
+    cliquer_legende(f, "Moyenne de 3 essais")
+    assert b.zone.isVisible()
+
+    # Le survol donne le nombre d'essais et l'écart-type.
+    choisir_bande(f, "seule")  # e2 passe exactement par la moyenne
+    QApplication.processEvents()
+    f.graphes._survoler(f.graphes.bandes[0].vue.mapViewToScene(QPointF(2, 4)))
+    textes = [e.toPlainText() for e in f.graphes._survol if hasattr(e, "toPlainText")]
+    assert any("Moyenne de 3 essais sur 3" in x and "4 ± 1" in x for x in textes)
+
+    # Retenue pour ce dossier.
+    autre = FenetrePrincipale(f.dossier.dossier, f.reglages)
+    assert autre.choix_bande.currentData() == "seule"
+    autre.close()
+
+
+def test_bande_avertissements(famille):
+    f = famille
+    choisir_bande(f, "seule")
+    f.origine.setCurrentIndex(0)
+    assert "recalés" in f.remarque_bande.text() and "Attention : essais non recalés" in legende(f)
+    f.origine.setCurrentIndex(f.origine.findData("H0"))
+
+    choisir_x(f, "Q")  # capteur contre capteur : les essais restent tracés
+    assert not f.graphes.bandes and len(courbes(f)["P"]) == 4
+    assert "selon le temps" in f.remarque_bande.text()
+    choisir_x(f, TEMPS)
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(PAR_FICHIER))
+    assert not f.graphes.bandes and len(courbes(f)) == 4
+    f.disposition_graphes.setCurrentIndex(0)
+
+    cocher(f.liste_fichiers, "e1.csv", "e2.csv")  # trop peu d'essais : ne rien masquer
+    assert not f.graphes.bandes and len(courbes(f)["P"]) == 2
+    assert "au moins 3 essais" in f.remarque_bande.text()
+
+    f.mode.setCurrentIndex(HISTOGRAMME)
+    assert f.choix_bande.isHidden() and f.remarque_bande.isHidden()
+    f.mode.setCurrentIndex(COURBES)
+    assert not f.choix_bande.isHidden()
+
+
+@pytest.mark.parametrize("valeur", ["seule", "avec"])
+def test_bande_par_groupe_et_plusieurs_capteurs(famille, tmp_path, valeur):
+    f = famille
+    f.groupes.enregistrer("Famille", ["e1.csv", "e2.csv", "e3.csv", "e4.csv"])
+    f.groupes.enregistrer("Paire", ["a.csv", "b.csv"])
+    choisir_bande(f, valeur)
+    f.comparer(["Famille"], ["e4.csv"])
+    # L'essai comparé seul n'est pas dans la moyenne de son propre groupe.
+    (b,) = f.graphes.bandes
+    assert b.bande.essais == 3
+    assert legende(f)[:3] == ["e4", "Famille", "Moyenne de 3 essais"]
+
+    # Un groupe trop petit garde ses courbes.
+    f.origine.setCurrentIndex(0)
+    f.comparer(["Famille", "Paire"])
+    assert len(f.graphes.bandes) == 1 and {"a", "b"} <= set(legende(f))
+
+    f.comparer(["Famille"])
+    assert "Famille" in legende(f)
+    cocher(f.liste_y, "P", "Q")
+    f.disposition_graphes.setCurrentIndex(f.disposition_graphes.findData(SUPERPOSE))
+    for points in (False, True):  # avec des points, une couleur par courbe
+        f.points.setChecked(points)
+        assert len(f.graphes.bandes) == 2
+        if points:
+            teintes = [e.couleur for e in f.graphes.legende.entrees if e.courbes]
+            assert len(set(teintes)) == len(teintes)
+        QApplication.processEvents()
+        assert not f.graphes.image().isNull()
+    f.mettre_a_droite("Q")
+    assert {b.vue is cadre(f).vb for b in f.graphes.bandes} == {True, False}
+    f.onglets.setCurrentIndex(0)
+    f.choix_config.setCurrentText(CONFIG_AUTO)
+    assert f.exporter_config(tmp_path)[1] >= 2

@@ -99,6 +99,63 @@ def lisser(temps: np.ndarray, mesures: np.ndarray, duree: float) -> np.ndarray:
     return resultat
 
 
+# ----------------------------------------------------------- bande de référence
+
+ESSAIS_MIN = 3  # en dessous, un écart-type entre essais ne veut rien dire
+INSTANTS_MAX = 10_000  # par bande
+
+
+@dataclass(frozen=True)
+class Bande:
+    """Moyenne et écart-type entre essais à chaque instant, NaN là où trop peu d'essais ont une mesure."""
+
+    temps: np.ndarray
+    moyenne: np.ndarray
+    ecart: np.ndarray
+    nombre: np.ndarray  # essais qui ont une mesure à cet instant
+    essais: int
+
+
+def bande(essais: Iterable[tuple[np.ndarray, np.ndarray]]) -> Bande | None:
+    """Résume des essais (temps, mesures), de cadences et de durées quelconques.
+
+    Chaque essai est interpolé entre ses mesures, jamais prolongé avant la première ni après la
+    dernière. Un instant compte s'il reste au moins 3 essais et la moitié du groupe.
+    """
+    propres = []
+    for t, v in essais:
+        ordre = np.argsort(t, kind="stable")
+        t, v = t[ordre], v[ordre]
+        if np.isfinite(v).any() and len(t) > 1 and t[-1] > t[0]:
+            propres.append((t, v))
+    if len(propres) < ESSAIS_MIN:
+        return None
+    debut, fin = min(t[0] for t, _ in propres), max(t[-1] for t, _ in propres)
+    cadences = [np.median(d[d > 0]) for d in (np.diff(t) for t, _ in propres)]
+    pas = max(float(np.median(cadences)), (fin - debut) / INSTANTS_MAX)
+    marge = pas * 1e-6  # arrondis du recalage : ne pas perdre la première ou la dernière mesure
+    temps = np.arange(np.ceil((debut - marge) / pas), np.floor((fin + marge) / pas) + 1) * pas
+    valeurs = np.full((len(propres), len(temps)), np.nan)
+    for ligne, (t, v) in zip(valeurs, propres, strict=True):
+        dedans = (temps >= t[0] - marge) & (temps <= t[-1] + marge)
+        ligne[dedans] = np.interp(temps[dedans], t, v)
+    presents = np.isfinite(valeurs)
+    nombre = presents.sum(axis=0)
+    assez = nombre >= max(ESSAIS_MIN, len(propres) / 2)
+    if not assez.any():
+        return None
+    garder = slice(int(assez.argmax()), len(assez) - int(assez[::-1].argmax()))
+    temps, valeurs, presents = temps[garder], valeurs[:, garder], presents[:, garder]
+    nombre, assez = nombre[garder], assez[garder]
+    n = np.where(assez, nombre, ESSAIS_MIN)
+    moyenne = np.where(presents, valeurs, 0).sum(axis=0) / n
+    carres = np.where(presents, valeurs - moyenne, 0) ** 2
+    ecart = np.sqrt(carres.sum(axis=0) / (n - 1))
+    return Bande(
+        temps, np.where(assez, moyenne, np.nan), np.where(assez, ecart, np.nan), nombre, len(propres)
+    )
+
+
 # --------------------------------------------------------------------- formules
 
 FONCTIONS = {
