@@ -192,3 +192,57 @@ def test_actualiser_garde_selection_et_zoom(fenetre):
     fenetre._actualiser_si_besoin()
     assert courbes(fenetre)["P"][0] == ([0, 1, 2, 3], [1, 2, 3, 9])
     assert cadre(fenetre).vb.viewRange()[0] == pytest.approx([0.5, 1.5])
+
+
+def test_defiler_les_graphes(fenetre):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.creer_config("A")
+    for y in ("P", "Q", "R"):
+        f._nouveau_graphe()
+        composer(f, "", TEMPS, y)
+        f.enregistrer_graphe()
+    choisir_graphes(f, "P")
+
+    def affiches():
+        return [e.text() for e in f.liste_graphes.selectedItems()]
+
+    assert not f.bouton_precedent.isEnabled()
+    cadre(f).setXRange(0.5, 1.5, padding=0)
+    f.bouton_suivant.click()
+    assert (affiches(), f.position.text()) == (["Q"], "2 / 3")
+    assert courbes(f) == {"Q": [([0, 1, 2], [10, 20, 30])]}
+    assert cadre(f).vb.viewRange()[0] == pytest.approx([0.5, 1.5])
+    f.bouton_suivant.click()
+    assert affiches() == ["R"] and not f.bouton_suivant.isEnabled()
+    f.bouton_precedent.click()
+    assert affiches() == ["Q"]
+    choisir_graphes(f, "P", "Q")  # depuis plusieurs graphes : celui qui suit le dernier
+    assert f.position.text() == "2 graphes affichés"
+    f.bouton_suivant.click()
+    assert affiches() == ["R"]
+    f.liste_graphes.clearSelection()
+    f.bouton_suivant.click()
+    assert affiches() == ["P"]
+    f.onglets.setCurrentIndex(1)
+    assert f.navigation.isHidden()
+
+
+def test_dupliquer_pour_une_autre_machine(fenetre, monkeypatch):
+    f = fenetre
+    cocher(f.liste_fichiers, "a.csv")
+    f.creer_config("Machine A")
+    composer(f, "", TEMPS, "P")
+    f.enregistrer_graphe()
+    cocher(f.liste_fichiers, "b.csv")
+    monkeypatch.setattr(
+        "post_csv.fenetre.QInputDialog.getText", lambda *_: ("Machine B", True)
+    )
+    f.bouton_dupliquer.click()
+    assert f.choix_config.currentText() == "Machine B"
+    assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}
+
+    f.ouvrir_dossier(f.dossier.dossier)  # relu depuis le disque
+    a, b = f.configurations["Machine A"], f.configurations["Machine B"]
+    assert (a.fichiers, b.fichiers) == (["a.csv"], ["b.csv"])
+    assert a.graphes == b.graphes and len(a.graphes) == 1

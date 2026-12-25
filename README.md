@@ -29,8 +29,16 @@ Les fichiers `H0.csv`, `H1.csv`, etc., placés dans le même dossier, donnent le
 
 ### Au quotidien : onglet « Configuration »
 
+Une configuration réunit un groupe de fichiers CSV et un groupe de graphes, par exemple tous les essais d'une campagne sur une machine.
+
 1. Choisir une configuration. Elle coche ses fichiers, règle les limites de temps et liste ses graphes.
 2. Cliquer sur un graphe pour l'afficher. Ctrl + clic ou Maj + clic pour en afficher plusieurs, Ctrl + A pour tous.
+3. Faire défiler les graphes avec « Précédent » et « Suivant », ou Alt + ← et Alt + →. Un zoom sur l'axe X est gardé si le graphe suivant a le même axe X.
+
+### Créer une configuration
+
+- **Nouvelle…** : cocher les fichiers, créer la configuration, puis y ajouter des graphes.
+- **Dupliquer…** : reprendre les mêmes graphes pour une autre machine ou une autre campagne. Cocher les fichiers de cette machine, puis dupliquer : la nouvelle configuration reçoit les graphes et les fichiers cochés, et celle d'origine ne change pas.
 
 Cocher d'autres fichiers ou changer les limites ne modifie pas la configuration, sauf en cliquant sur « Enregistrer ». « Garder ces fichiers en changeant de configuration » permet d'appliquer les graphes d'une autre configuration aux fichiers déjà cochés.
 

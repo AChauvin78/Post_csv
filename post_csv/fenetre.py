@@ -267,7 +267,14 @@ class FenetrePrincipale(QMainWindow):
         self.choix_config = QComboBox(placeholderText="Aucune configuration")
         self.choix_config.currentIndexChanged.connect(self._charger_config)
         nouvelle = QPushButton("Nouvelle…")
-        nouvelle.clicked.connect(self._demander_nouvelle_config)
+        nouvelle.clicked.connect(lambda: self._demander_nouvelle_config())
+        self.bouton_dupliquer = QPushButton("Dupliquer…")
+        self.bouton_dupliquer.setToolTip(
+            "Nouvelle configuration avec les mêmes graphes et les fichiers actuellement cochés"
+        )
+        self.bouton_dupliquer.clicked.connect(
+            lambda: self._demander_nouvelle_config(self._config().graphes)
+        )
         self.bouton_memoriser = QPushButton("Enregistrer")
         self.bouton_memoriser.setToolTip(
             "Mémoriser les fichiers cochés et les limites de temps dans cette configuration"
@@ -294,7 +301,8 @@ class FenetrePrincipale(QMainWindow):
         return colonne(
             QWidget(),
             self.choix_config,
-            ligne(nouvelle, self.bouton_memoriser, self.bouton_supprimer_config),
+            ligne(nouvelle, self.bouton_dupliquer),
+            ligne(self.bouton_memoriser, self.bouton_supprimer_config),
             QLabel("Graphes"),
             self.liste_graphes,
             aide,
@@ -341,6 +349,17 @@ class FenetrePrincipale(QMainWindow):
         )
 
     def _creer_panneau_graphes(self) -> QWidget:
+        self.bouton_precedent = QPushButton("◀ Précédent", toolTip="Graphe précédent (Alt + ←)")
+        self.bouton_precedent.setShortcut(QKeySequence("Alt+Left"))
+        self.bouton_precedent.clicked.connect(lambda: self._defiler(-1))
+        self.bouton_suivant = QPushButton("Suivant ▶", toolTip="Graphe suivant (Alt + →)")
+        self.bouton_suivant.setShortcut(QKeySequence("Alt+Right"))
+        self.bouton_suivant.clicked.connect(lambda: self._defiler(1))
+        self.position = QLabel()
+        self.navigation = QWidget()
+        self.navigation.setLayout(ligne(self.bouton_precedent, self.bouton_suivant, self.position))
+        self.navigation.layout().setContentsMargins(0, 0, 0, 0)
+
         self.debut = ChoixLimite("Afficher de", "Début du fichier")
         self.fin = ChoixLimite("à", "Fin du fichier")
         self.debut.modifiee.connect(self._tracer)
@@ -364,7 +383,7 @@ class FenetrePrincipale(QMainWindow):
 
         limites = ligne(self.debut, self.fin)
         limites.addStretch()
-        actions = QHBoxLayout()
+        actions = ligne(self.navigation)
         actions.addStretch()
         for w in (self.auto, actualiser, vue, exporter):
             actions.addWidget(w)
@@ -535,14 +554,45 @@ class FenetrePrincipale(QMainWindow):
         config, modifiable = self._config(), self.configurations is not None
         nb = len(self.liste_graphes.selectedItems())
         self.bouton_memoriser.setEnabled(config is not None)
+        self.bouton_dupliquer.setEnabled(config is not None)
         self.bouton_supprimer_config.setEnabled(config is not None)
         self.bouton_modifier.setEnabled(nb == 1)
         self.bouton_retirer.setEnabled(nb > 0)
+        self._maj_navigation()
         compose = self.graphe_compose()
         self.nom_graphe.setPlaceholderText(self._nom_par_defaut(compose))
         self.bouton_ajouter.setEnabled(modifiable and bool(compose.y))
         self.bouton_remplacer.setEnabled(bool(compose.y))
         self.bouton_remplacer.setVisible(self._graphe_modifie is not None)
+
+    # ------------------------------------------------------------- défilement
+
+    def _voisin(self, sens: int) -> int | None:
+        """Ligne du graphe suivant (1) ou précédent (-1), None au bout de la liste."""
+        lignes = [i.row() for i in self.liste_graphes.selectedIndexes()]
+        if lignes:
+            cible = max(lignes) + 1 if sens > 0 else min(lignes) - 1
+        else:
+            cible = 0 if sens > 0 else -1
+        return cible if 0 <= cible < self.liste_graphes.count() else None
+
+    def _defiler(self, sens: int) -> None:
+        cible = self._voisin(sens)
+        if cible is not None:
+            self.liste_graphes.setCurrentRow(
+                cible, QItemSelectionModel.SelectionFlag.ClearAndSelect
+            )
+
+    def _maj_navigation(self) -> None:
+        self.navigation.setVisible(self.onglets.currentIndex() == 0)
+        self.bouton_precedent.setEnabled(self._voisin(-1) is not None)
+        self.bouton_suivant.setEnabled(self._voisin(1) is not None)
+        lignes = [i.row() + 1 for i in self.liste_graphes.selectedIndexes()]
+        nb = self.liste_graphes.count()
+        if len(lignes) == 1:
+            self.position.setText(f"{lignes[0]} / {nb}")
+        else:
+            self.position.setText(f"{len(lignes)} graphes affichés" if lignes else "")
 
     # --------------------------------------------------------- configurations
 
@@ -602,7 +652,7 @@ class FenetrePrincipale(QMainWindow):
             return False
         return True
 
-    def _demander_nouvelle_config(self) -> bool:
+    def _demander_nouvelle_config(self, graphes: Iterable[Graphe] = ()) -> bool:
         if not self.configurations:
             return False
         nom, valide = QInputDialog.getText(
@@ -614,17 +664,18 @@ class FenetrePrincipale(QMainWindow):
         if nom in self.configurations:
             QMessageBox.warning(self, "Nom déjà utilisé", f"« {nom} » existe déjà.")
             return False
-        return self.creer_config(nom)
+        return self.creer_config(nom, graphes)
 
-    def creer_config(self, nom: str) -> bool:
-        """Configuration sans graphe, avec les fichiers et les limites actuels."""
+    def creer_config(self, nom: str, graphes: Iterable[Graphe] = ()) -> bool:
+        """Configuration avec ces graphes, et les fichiers et limites actuels."""
+        affiches = [e.text() for e in self.liste_graphes.selectedItems()]
         config = Configuration(
-            [], self.liste_fichiers.coches(), self.debut.valeur(), self.fin.valeur()
+            list(graphes), self.liste_fichiers.coches(), self.debut.valeur(), self.fin.valeur()
         )
         if not self._ecrire_config(nom, config):
             return False
         self._remplir_configs(nom)
-        self._remplir_graphes([])
+        self._remplir_graphes(affiches)
         self.reglages.setValue("configuration", nom)
         self._tracer()
         return True
