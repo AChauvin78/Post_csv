@@ -39,6 +39,7 @@ from .configurations import (
     Configuration,
     Configurations,
     Graphe,
+    Groupes,
 )
 from .donnees import TEMPS, DossierCsv
 from .graphes import ZoneGraphes
@@ -202,6 +203,8 @@ class FenetrePrincipale(QMainWindow):
         self.reglages = reglages
         self.dossier: DossierCsv | None = None
         self.configurations: Configurations | None = None
+        self.groupes: Groupes | None = None
+        self._dernier_groupe = ""  # proposé pour une mise à jour
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
         self.resize(1400, 850)
@@ -239,6 +242,14 @@ class FenetrePrincipale(QMainWindow):
 
         self.liste_fichiers = ListeACocher("Filtrer les fichiers")
         self.liste_fichiers.modifiee.connect(self._tracer)
+        self.choix_groupe = QComboBox(placeholderText="Choisir un groupe de fichiers")
+        self.choix_groupe.setToolTip("Cocher d'un coup tous les fichiers d'un groupe")
+        self.choix_groupe.activated.connect(self._choisir_groupe)
+        self.bouton_groupe = QPushButton("Enregistrer le groupe…")
+        self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
+        self.bouton_groupe.clicked.connect(self._demander_groupe)
+        self.bouton_supprimer_groupe = QPushButton("Supprimer le groupe")
+        self.bouton_supprimer_groupe.clicked.connect(self._supprimer_groupe)
         self.garder_fichiers = QCheckBox("Garder ces fichiers en changeant de configuration")
 
         self.onglets = QTabWidget()
@@ -246,14 +257,20 @@ class FenetrePrincipale(QMainWindow):
         self.onglets.addTab(self._creer_onglet_composer(), "Composer un graphe")
 
         fichiers = QGroupBox("Fichiers", flat=True)
-        colonne(fichiers, self.liste_fichiers, self.garder_fichiers)
+        colonne(
+            fichiers,
+            self.choix_groupe,
+            self.liste_fichiers,
+            ligne(self.bouton_groupe, self.bouton_supprimer_groupe),
+            self.garder_fichiers,
+        )
         fichiers.layout().setContentsMargins(0, 4, 0, 0)
 
         sections = QSplitter(Qt.Orientation.Vertical)
         sections.setChildrenCollapsible(False)
         sections.addWidget(self.onglets)
         sections.addWidget(fichiers)
-        sections.setSizes([480, 270])
+        sections.setSizes([420, 330])
 
         panneau = QWidget()
         panneau.setMinimumWidth(320)
@@ -416,6 +433,13 @@ class FenetrePrincipale(QMainWindow):
         except (OSError, ValueError) as e:
             self.configurations = None  # surtout ne pas écraser un fichier abîmé
             QMessageBox.warning(self, "Configurations indisponibles", str(e))
+        try:
+            self.groupes = Groupes(chemin)
+        except (OSError, ValueError) as e:
+            self.groupes = None
+            QMessageBox.warning(self, "Groupes de fichiers indisponibles", str(e))
+        self._dernier_groupe = ""
+        self._remplir_groupes()
         self.reglages.setValue("dossier", str(chemin))
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
@@ -558,6 +582,7 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_supprimer_config.setEnabled(config is not None)
         self.bouton_modifier.setEnabled(nb == 1)
         self.bouton_retirer.setEnabled(nb > 0)
+        self._maj_groupes()
         self._maj_navigation()
         compose = self.graphe_compose()
         self.nom_graphe.setPlaceholderText(self._nom_par_defaut(compose))
@@ -594,6 +619,96 @@ class FenetrePrincipale(QMainWindow):
         else:
             self.position.setText(f"{len(lignes)} graphes affichés" if lignes else "")
 
+    # ---------------------------------------------------- groupes de fichiers
+
+    def _groupe_actuel(self) -> str:
+        """Nom du groupe qui correspond exactement aux fichiers cochés, sinon vide."""
+        coches = set(self.liste_fichiers.coches())
+        if not self.groupes or not coches:
+            return ""
+        presents = set(self.dossier.fichiers)
+        noms = [n for n in self.groupes.noms if set(self.groupes[n]) & presents == coches]
+        return self._dernier_groupe if self._dernier_groupe in noms else next(iter(noms), "")
+
+    def _remplir_groupes(self) -> None:
+        self.choix_groupe.clear()
+        self.choix_groupe.addItems(self.groupes.noms if self.groupes else [])
+
+    def _maj_groupes(self) -> None:
+        actuel = self._groupe_actuel()
+        self.choix_groupe.setCurrentIndex(self.choix_groupe.findText(actuel) if actuel else -1)
+        self.choix_groupe.setEnabled(self.choix_groupe.count() > 0)
+        self.bouton_groupe.setEnabled(
+            self.groupes is not None and bool(self.liste_fichiers.coches())
+        )
+        self.bouton_supprimer_groupe.setEnabled(bool(actuel))
+
+    def _choisir_groupe(self) -> None:
+        self._dernier_groupe = self.choix_groupe.currentText()
+        fichiers = self.groupes[self._dernier_groupe]
+        self.liste_fichiers.remplir(self.dossier.fichiers, fichiers)
+        self._tracer()
+        self._signaler_introuvables("Groupe incomplet", fichiers)
+
+    def _demander_groupe(self) -> None:
+        noms = self.groupes.noms
+        propose = self._groupe_actuel() or self._dernier_groupe
+        nom, valide = QInputDialog.getItem(
+            self,
+            "Enregistrer le groupe de fichiers",
+            "Nouveau nom, ou groupe existant à mettre à jour :",
+            ["", *noms],
+            noms.index(propose) + 1 if propose in noms else 0,
+            True,
+        )
+        nom = nom.strip()
+        if not valide or not nom:
+            return
+        nb = len(self.liste_fichiers.coches())
+        if nom in self.groupes and not self._confirmer(
+            f"Remplacer les fichiers du groupe « {nom} » par les {nb} fichiers cochés ? "
+            "Les configurations qui utilisent ce groupe suivront."
+        ):
+            return
+        self.enregistrer_groupe(nom)
+
+    def enregistrer_groupe(self, nom: str) -> None:
+        fichiers = self.liste_fichiers.coches()
+        try:
+            self.groupes.enregistrer(nom, fichiers)
+        except OSError as e:
+            QMessageBox.warning(self, "Enregistrement impossible", str(e))
+            return
+        self._dernier_groupe = nom
+        self._remplir_groupes()
+        self._maj_groupes()
+        self.statusBar().showMessage(f"Groupe « {nom} » enregistré ({len(fichiers)} fichiers).", 5000)
+
+    def _supprimer_groupe(self) -> None:
+        nom = self._groupe_actuel()
+        if not self._confirmer(
+            f"Supprimer le groupe « {nom} » ? Les CSV ne sont pas touchés, "
+            "et les configurations gardent leurs fichiers."
+        ):
+            return
+        try:
+            if self.configurations:
+                self.configurations.detacher_groupe(nom, self.groupes[nom])
+            self.groupes.supprimer(nom)
+        except OSError as e:
+            QMessageBox.warning(self, "Suppression impossible", str(e))
+            return
+        self._dernier_groupe = ""
+        self._remplir_groupes()
+        self._maj_groupes()
+
+    def _signaler_introuvables(self, titre: str, fichiers: list[str]) -> None:
+        introuvables = [f for f in fichiers if f not in self.dossier.fichiers]
+        if introuvables:
+            QMessageBox.warning(
+                self, titre, "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables)
+            )
+
     # --------------------------------------------------------- configurations
 
     def _config(self) -> Configuration | None:
@@ -628,21 +743,18 @@ class FenetrePrincipale(QMainWindow):
         config = self._config()
         self._graphe_modifie = None
         self._remplir_graphes([g.nom for g in config.graphes[:1]] if config else [])
-        introuvables = []
+        fichiers = []
         if config:
             self.reglages.setValue("configuration", self.choix_config.currentText())
             self.debut.definir(config.debut)
             self.fin.definir(config.fin)
             if not self.garder_fichiers.isChecked():
-                self.liste_fichiers.remplir(self.dossier.fichiers, config.fichiers)
-                introuvables = [f for f in config.fichiers if f not in self.dossier.fichiers]
+                suivi = self.groupes is not None and config.groupe in self.groupes
+                fichiers = self.groupes[config.groupe] if suivi else config.fichiers
+                self._dernier_groupe = config.groupe if suivi else ""
+                self.liste_fichiers.remplir(self.dossier.fichiers, fichiers)
         self._tracer()
-        if introuvables:
-            QMessageBox.warning(
-                self,
-                "Configuration incomplète",
-                "Fichiers introuvables dans le dossier :\n" + "\n".join(introuvables),
-            )
+        self._signaler_introuvables("Configuration incomplète", fichiers)
 
     def _ecrire_config(self, nom: str, config: Configuration) -> bool:
         try:
@@ -670,7 +782,11 @@ class FenetrePrincipale(QMainWindow):
         """Configuration avec ces graphes, et les fichiers et limites actuels."""
         affiches = [e.text() for e in self.liste_graphes.selectedItems()]
         config = Configuration(
-            list(graphes), self.liste_fichiers.coches(), self.debut.valeur(), self.fin.valeur()
+            list(graphes),
+            self.liste_fichiers.coches(),
+            self.debut.valeur(),
+            self.fin.valeur(),
+            self._groupe_actuel(),
         )
         if not self._ecrire_config(nom, config):
             return False
@@ -687,6 +803,7 @@ class FenetrePrincipale(QMainWindow):
             fichiers=self.liste_fichiers.coches(),
             debut=self.debut.valeur(),
             fin=self.fin.valeur(),
+            groupe=self._groupe_actuel(),
         )
         if self._ecrire_config(nom, config):
             self.statusBar().showMessage(f"Fichiers et limites enregistrés dans « {nom} ».", 5000)

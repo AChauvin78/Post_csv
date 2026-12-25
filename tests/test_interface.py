@@ -246,3 +246,56 @@ def test_dupliquer_pour_une_autre_machine(fenetre, monkeypatch):
     a, b = f.configurations["Machine A"], f.configurations["Machine B"]
     assert (a.fichiers, b.fichiers) == (["a.csv"], ["b.csv"])
     assert a.graphes == b.graphes and len(a.graphes) == 1
+
+
+def test_groupes_de_fichiers(fenetre, monkeypatch):
+    f = fenetre
+    monkeypatch.setattr(f, "_confirmer", lambda _: True)
+
+    def choisir_groupe(nom):
+        f.choix_groupe.setCurrentText(nom)
+        f.choix_groupe.activated.emit(f.choix_groupe.currentIndex())
+
+    def saisir(nom):
+        monkeypatch.setattr("post_csv.fenetre.QInputDialog.getItem", lambda *_: (nom, True))
+        f.bouton_groupe.click()
+
+    assert not f.bouton_groupe.isEnabled()
+    cocher(f.liste_fichiers, "a.csv")
+    composer(f, "", TEMPS, "P")
+    saisir("Machine 1")
+    f.creer_config("Campagne")
+    f.enregistrer_graphe()
+    cocher(f.liste_fichiers, "b.csv")
+    assert f.choix_groupe.currentIndex() == -1  # la sélection ne correspond plus au groupe
+    saisir("Machine 2")
+
+    choisir_groupe("Machine 1")
+    assert f.liste_fichiers.coches() == ["a.csv"]
+    choisir_groupe("Machine 2")
+    assert courbes(f) == {"P": [([0, 1, 2], [4, 5, 6])]}  # même graphe, autres fichiers
+
+    # Le groupe mis à jour est suivi par la configuration, aussi après réouverture.
+    choisir_groupe("Machine 1")
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    saisir("Machine 1")
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert f.liste_fichiers.coches() == ["a.csv", "b.csv"]
+    assert f.choix_groupe.currentText() == "Machine 1"
+
+    # Supprimer le groupe ne change pas les fichiers de la configuration.
+    f.bouton_supprimer_groupe.click()
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert f.groupes.noms == ["Machine 2"]
+    assert f.liste_fichiers.coches() == ["a.csv", "b.csv"]
+
+
+def test_groupes_illisibles_ne_sont_pas_ecrases(fenetre, monkeypatch):
+    f = fenetre
+    chemin = f.dossier.dossier / "post_csv_groupes.json"
+    chemin.write_text("{abime")
+    monkeypatch.setattr("post_csv.fenetre.QMessageBox.warning", lambda *_: None)
+    f.ouvrir_dossier(f.dossier.dossier)
+    cocher(f.liste_fichiers, "a.csv")
+    assert not f.bouton_groupe.isEnabled()
+    assert chemin.read_text() == "{abime"

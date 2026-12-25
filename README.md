@@ -35,6 +35,16 @@ Une configuration réunit un groupe de fichiers CSV et un groupe de graphes, par
 2. Cliquer sur un graphe pour l'afficher. Ctrl + clic ou Maj + clic pour en afficher plusieurs, Ctrl + A pour tous.
 3. Faire défiler les graphes avec « Précédent » et « Suivant », ou Alt + ← et Alt + →. Un zoom sur l'axe X est gardé si le graphe suivant a le même axe X.
 
+### Groupes de fichiers
+
+Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les essais de la machine 1.
+
+- **Créer** : cocher les fichiers, puis « Enregistrer le groupe… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
+- **Utiliser** : le choisir dans la liste déroulante au-dessus des fichiers. Il remplace les fichiers cochés, et les graphes affichés restent les mêmes.
+- **Mettre à jour** : le choisir, cocher ou décocher des fichiers, puis l'enregistrer sous le même nom. Un nouveau CSV n'est pas ajouté tout seul.
+
+Une configuration créée ou enregistrée pendant qu'un groupe est choisi reste liée à ce groupe : elle suit ses mises à jour.
+
 ### Créer une configuration
 
 - **Nouvelle…** : cocher les fichiers, créer la configuration, puis y ajouter des graphes.
@@ -60,7 +70,7 @@ Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec u
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.
 - **Exporter en PNG** : enregistre les graphes affichés.
 
-Les configurations sont enregistrées dans `post_csv_configurations.json`, dans le dossier des CSV.
+Les configurations sont enregistrées dans `post_csv_configurations.json` et les groupes de fichiers dans `post_csv_groupes.json`, dans le dossier des CSV.
 
 ## Données d'exemple
 
@@ -73,7 +83,7 @@ Les configurations sont enregistrées dans `post_csv_configurations.json`, dans 
 | `post_csv/donnees.py` | Lecture des CSV |
 | `post_csv/donnees_format.py` | Détection de l'encodage et du séparateur |
 | `post_csv/reperes.py` | Temps d'intérêt et limites de temps |
-| `post_csv/configurations.py` | Enregistrement des configurations |
+| `post_csv/configurations.py` | Enregistrement des configurations et des groupes de fichiers |
 | `post_csv/graphes.py` | Tracé des courbes |
 | `post_csv/fenetre.py` | Fenêtre et boutons |
 | `post_csv/style.py` | Couleurs et apparence |
