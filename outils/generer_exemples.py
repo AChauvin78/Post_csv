@@ -52,6 +52,25 @@ def essai(graine: int, regime_max: float, usure: float, duree: float, frequence:
     return table, {"H0": h0, "H1": h1, "H2": h2}
 
 
+def enregistrer_configurations(dossier: Path) -> None:
+    """Les configurations de graphes proposées avec les exemples."""
+    graphes = [
+        Graphe("Débit et pression de sortie", y=["Débit (m3/h)", "Pression sortie (bar)"]),
+        Graphe("Régime et vibrations", y=["Régime (tr/min)", "Vibrations (mm/s)"]),
+        Graphe("Température palier", y=["Température palier (°C)"]),
+        Graphe("Caractéristique de la pompe", x="Débit (m3/h)", y=["Pression sortie (bar)"],
+               disposition=SUPERPOSE, points=True),
+        Graphe("Vibrations selon le régime", x="Régime (tr/min)", y=["Vibrations (mm/s)"],
+               disposition=SUPERPOSE, points=True),
+    ]  # fmt: skip
+    configs = Configurations(dossier)
+    configs.enregistrer("Essai complet", Configuration(graphes))
+    configs.enregistrer(
+        "Fermeture de vanne",
+        Configuration(graphes, debut=Limite("H1", -2), fin=Limite("H2")),
+    )
+
+
 def main() -> None:
     SORTIE.mkdir(exist_ok=True)
     essais = {
@@ -85,28 +104,7 @@ def main() -> None:
             SORTIE / f"{h}.csv", index=False, encoding="utf-8"
         )
 
-    graphes = [
-        Graphe("Débit et pression de sortie", y=["Débit (m3/h)", "Pression sortie (bar)"]),
-        Graphe("Régime et vibrations", y=["Régime (tr/min)", "Vibrations (mm/s)"]),
-        Graphe("Température palier", y=["Température palier (°C)"]),
-        Graphe("Caractéristique de la pompe", x="Débit (m3/h)", y=["Pression sortie (bar)"],
-               disposition=SUPERPOSE, points=True),
-        Graphe("Vibrations selon le régime", x="Régime (tr/min)", y=["Vibrations (mm/s)"],
-               disposition=SUPERPOSE, points=True),
-    ]  # fmt: skip
-    configs = Configurations(SORTIE)
-    configs.enregistrer(
-        "Essai complet",
-        Configuration(graphes),
-    )
-    configs.enregistrer(
-        "Fermeture de vanne",
-        Configuration(
-            graphes,
-            debut=Limite("H1", -2),
-            fin=Limite("H2"),
-        ),
-    )
+    enregistrer_configurations(SORTIE)
 
 
 if __name__ == "__main__":
