@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPalette
 ENCRE = "#191919"
 ENCRE_CLAIRE = "#666666"
 FOND = "#ffffff"
+COULEUR_AUTRES = "#9a9a9a"  # fichiers hors des groupes comparés
 
 # Ordre choisi pour rester lisible en cas de daltonisme (couleurs voisines bien distinctes).
 COULEURS = [

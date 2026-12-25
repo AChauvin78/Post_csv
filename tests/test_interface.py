@@ -1,6 +1,7 @@
 """Pilote la vraie fenêtre, sans l'afficher à l'écran."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,11 +11,12 @@ from PySide6.QtGui import QClipboard, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from post_csv.configurations import PAR_FICHIER, SUPERPOSE
+from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe
 from post_csv.donnees import TEMPS
 from post_csv.fenetre import CONFIG_AUTO, FenetrePrincipale
 from post_csv.graphes import NuagePoints
 from post_csv.reperes import Limite
+from post_csv.style import COULEUR_AUTRES, COULEURS
 
 
 @pytest.fixture
@@ -170,7 +172,7 @@ def test_limites_temporelles(fenetre):
     composer(f, "", TEMPS, "P")
     f.fin.repere.setCurrentIndex(f.fin.repere.findData("H1"))
     assert courbes(f) == {"P": [([1, 2], [2, 3])]}
-    assert "Limite de temps non définie pour b.csv" in f.statusBar().currentMessage()
+    assert "Temps d'intérêt non défini pour b.csv" in f.statusBar().currentMessage()
 
     f.creer_config("avec limites")
     f.debut.definir(Limite())
@@ -529,3 +531,99 @@ def test_colonnes_sur_ecran_large(fenetre):
     assert colonnes(3440, 1000) == 1
     f.resize(1, 1)
     assert f.height() <= 500  # tient sur un petit écran agrandi
+
+
+def choisir_origine(f, repere):
+    f.origine.setCurrentIndex(f.origine.findData(repere))
+
+
+def test_recaler_sur_un_temps_d_interet(fenetre):
+    f = fenetre  # H0 : a = 1, b = 2 ; H1 : a = 2
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    composer(f, "", TEMPS, "P")
+    choisir_origine(f, "H0")
+    assert courbes(f) == {"P": [([-1, 0, 1], [1, 2, 3]), ([-2, -1, 0], [4, 5, 6])]}
+    assert cadre(f).getAxis("bottom").labelText == "Temps depuis H0 (s)"
+    f.debut.definir(Limite("fixe", 0))  # après recalage
+    f._tracer()
+    assert courbes(f) == {"P": [([0, 1], [2, 3]), ([0], [6])]}
+    f.debut.definir(Limite("H0", -1))
+    f._tracer()
+    assert courbes(f) == {"P": [([-1, 0, 1], [1, 2, 3]), ([-1, 0], [5, 6])]}
+    choisir_origine(f, "H1")
+    assert courbes(f) == {"P": [([-2, -1, 0], [1, 2, 3])]}
+    assert "b.csv" in f.statusBar().currentMessage()
+
+    # Enregistré avec la configuration ; une ancienne configuration garde le choix en cours.
+    f.creer_config("A")
+    f.configurations.enregistrer("Ancienne", Configuration())
+    f._remplir_configs("A")
+    choisir_origine(f, "H0")
+    f.choix_config.setCurrentText("Ancienne")
+    assert f.origine.currentData() == "H0"
+    f.choix_config.setCurrentText("A")
+    assert f.origine.currentData() == "H1"
+    f.ouvrir_dossier(f.dossier.dossier)
+    assert f.origine.currentData() == "H1"
+
+
+def test_comparer_des_groupes(fenetre, monkeypatch, tmp_path):
+    f = fenetre
+    d = f.dossier.dossier
+    (d / "c.csv").write_text("t,P\n0,7\n1,8\n")
+    (d / "d.csv").write_text("t,P\n0,9\n1,9\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, "a.csv", "b.csv")
+    f.enregistrer_groupe("M1")
+    cocher(f.liste_fichiers, "c.csv")
+    f.enregistrer_groupe("M2")
+
+    def accepter(dialogue):
+        assert dialogue.liste.coches() == ["M2"]
+        cocher(dialogue.liste, "M1", "M2")
+        return True
+
+    monkeypatch.setattr("post_csv.fenetre.ChoixGroupes.exec", accepter)
+    f.bouton_comparer.click()
+    assert f.liste_fichiers.coches() == ["a.csv", "b.csv", "c.csv"]
+    assert "M1, M2" in f.choix_groupe.placeholderText()
+    cocher(f.liste_fichiers, "a.csv", "b.csv", "c.csv", "d.csv")  # d n'est dans aucun groupe
+    composer(f, "", TEMPS, "P")
+    couleurs = [c.element.opts["pen"].color().name() for c in f.graphes._courbes[next(iter(f.graphes._courbes))]]
+    assert couleurs == [COULEURS[0], COULEURS[0], COULEURS[1], COULEUR_AUTRES]
+    legende = cadre(f).legend.items
+    assert [texte.text for _, texte in legende] == ["M1", "M2", "Autres fichiers"]
+    assert len(legende[0][0].elements) == 2
+    clic = SimpleNamespace(button=lambda: Qt.MouseButton.LeftButton, accept=lambda: None)
+    visibles = lambda: [c.element.isVisible() for c in next(iter(f.graphes._courbes.values()))]  # noqa: E731
+    legende[0][0].mouseClickEvent(clic)
+    assert visibles() == [False, False, True, True]  # tout le groupe
+    legende[0][0].mouseClickEvent(clic)
+    assert visibles() == [True] * 4
+
+    f.creer_config("A", [Graphe("P", y=["P"])])
+    assert f.exporter_config(tmp_path / "e")[0].name == "A - M1 + M2"
+    f.ouvrir_dossier(d)
+    assert f._compares == ["M1", "M2"]
+    f.choix_groupe.setCurrentText("M1")
+    f.choix_groupe.activated.emit(f.choix_groupe.currentIndex())
+    assert f._compares == [] and f.liste_fichiers.coches() == ["a.csv", "b.csv"]
+
+
+def test_survol_met_la_courbe_en_avant(fenetre):
+    f = fenetre
+    d = f.dossier.dossier
+    for i in range(8):
+        (d / f"e{i}.csv").write_text(f"t,P,Q\n0,{i},{i}\n1,{i},{i}\n2,{i},{i}\n")
+    f.actualiser()
+    cocher(f.liste_fichiers, *(f"e{i}.csv" for i in range(8)))
+    composer(f, "", TEMPS, "P", "Q")
+    QApplication.processEvents()
+    vb = cadre(f).vb
+    f.graphes._survoler(vb.mapViewToScene(QPointF(1, 3)))
+    for cs in f.graphes._courbes.values():  # aussi dans l'autre cadre
+        assert [c.element.opacity() for c in cs] == [1 if i == 3 else 0.2 for i in range(8)]
+    f.graphes._effacer_survol()
+    toutes = [c for cs in f.graphes._courbes.values() for c in cs]
+    assert {c.element.opacity() for c in toutes} == {1}
+    assert len({c.element.opts["pen"].widthF() for c in toutes}) == 1

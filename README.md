@@ -42,10 +42,12 @@ Un groupe est une liste de CSV enregistrée sous un nom, par exemple tous les es
 - **Créer** : cocher les fichiers, puis « Enregistrer le groupe… ». Pour aller vite, taper « machine1 » dans le filtre et cliquer sur « Tout ».
 - **Mettre à jour** : le choisir, cocher ou décocher des fichiers, puis l'enregistrer sous le même nom. Un nouveau CSV n'est pas ajouté tout seul.
 
+- **Comparer…** : afficher plusieurs groupes ensemble, par exemple la machine 1 et la machine 2, avec une couleur par groupe. Un clic dans la légende masque tout un groupe. Un fichier présent dans deux groupes prend la couleur du premier. Pour revenir à une couleur par fichier, choisir un seul groupe dans la liste.
+
 ### Configurations de graphes
 
 - **Nouvelle…** crée une configuration vide, **Dupliquer…** reprend les graphes de celle affichée.
-- **Enregistrer les limites** : retrouver les limites de temps actuelles à chaque fois que cette configuration est choisie.
+- **Enregistrer les temps** : retrouver les limites de temps et le recalage actuels à chaque fois que cette configuration est choisie.
 
 Dans les versions précédentes, une configuration contenait aussi des fichiers. À l'ouverture, ces listes sont transformées en groupes de fichiers.
 
@@ -72,10 +74,14 @@ L'enregistrer est facultatif : « Ajouter » le met dans une configuration exist
 
 Au-dessus des graphes, choisir le début et la fin : un temps d'intérêt avec un décalage (par exemple H1 - 2 s), ou un temps fixe. Elles s'appliquent à tous les graphes, y compris capteur contre capteur. Un essai qui n'a pas le temps demandé n'est pas tracé, et le bas de la fenêtre le signale.
 
+### Recaler les essais
+
+« Recaler sur » H0 (ou H1, etc.) prend ce temps d'intérêt comme temps 0 de chaque essai : les courbes se superposent même si les essais ont démarré à des instants différents. Un temps fixe dans les limites se lit alors après recalage. Un essai sans valeur dans H0.csv n'est pas tracé, et le bas de la fenêtre le signale.
+
 ### Lire les graphes
 
 - **Zoom** : molette pour zoomer, glisser pour déplacer, clic droit + glisser pour étirer un axe. « Vue complète » annule le zoom.
-- **Lire une valeur** : passer la souris près d'une courbe.
+- **Lire une valeur** : passer la souris près d'une courbe. Elle s'épaissit et passe au premier plan, avec le nom de son fichier. Au-delà de 6 courbes, les autres s'estompent.
 - **Masquer une courbe** : cliquer sur son trait dans la légende. La légende peut être déplacée.
 - **Actualiser (F5)** : relit les CSV modifiés, ajoutés ou supprimés, en gardant la sélection et le zoom. Avec « Auto », c'est fait dès qu'un fichier change.
 

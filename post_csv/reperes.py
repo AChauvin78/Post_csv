@@ -28,15 +28,15 @@ def _nombre(texte: str) -> float | None:
 
 
 def _cle(nom: str) -> str:
-    """« Essai1.csv » et « essai1 » désignent le même essai."""
-    return nom.strip().lower().removesuffix(".csv")
+    """« Essai1.csv », « essai1 » et « C:\\mesures\\essai1.csv » désignent le même essai."""
+    return re.split(r"[\\/]", nom.strip())[-1].lower().removesuffix(".csv")
 
 
 def lire_repere(chemin: Path, essais: list[str]) -> dict[str, float]:
     """Renvoie {fichier d'essai: temps en secondes}.
 
     Formats acceptés, avec ou sans ligne de titres :
-    - une ligne par essai : nom du fichier, puis temps ;
+    - une ligne par essai : nom du fichier et temps ;
     - une colonne par essai : noms en titres, temps sur la ligne suivante ;
     - un seul temps, valable pour tous les essais.
     """
@@ -48,9 +48,13 @@ def lire_repere(chemin: Path, essais: list[str]) -> dict[str, float]:
 
     temps = {}
     for ligne in lignes:
-        valeurs = [v for v in map(_nombre, ligne[1:]) if v is not None]
-        if _cle(ligne[0]) in par_cle and valeurs:
-            temps[par_cle[_cle(ligne[0])]] = valeurs[0]
+        place = next((i for i, cellule in enumerate(ligne) if _cle(cellule) in par_cle), None)
+        if place is None:
+            continue
+        autres = ligne[place + 1 :] + ligne[:place][::-1]
+        valeurs = [v for v in map(_nombre, autres) if v is not None]
+        if valeurs:
+            temps[par_cle[_cle(ligne[place])]] = valeurs[0]
     if temps:
         return temps
 

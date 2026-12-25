@@ -200,7 +200,7 @@ class ChoixLimite(QWidget):
         self.repere.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.decalage = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, suffix=" s")
         self.decalage.setKeyboardTracking(False)  # retracer une fois la saisie terminée
-        self.decalage.setMinimumWidth(110)
+        self.decalage.setMinimumWidth(85)
         self.proposer([])
         self.repere.currentIndexChanged.connect(self._changer)
         self.decalage.valueChanged.connect(lambda _: self.modifiee.emit())
@@ -243,6 +243,32 @@ class ChoixLimite(QWidget):
         self._activer_decalage()
         self.repere.blockSignals(False)
         self.decalage.blockSignals(False)
+
+
+class ChoixGroupes(QDialog):
+    """Groupes de fichiers à comparer, avec une couleur chacun."""
+
+    def __init__(self, parent: QWidget, groupes: list[str], coches: list[str]):
+        super().__init__(parent)
+        self.setWindowTitle("Comparer des groupes")
+        self.resize(380, 420)
+        explication = QLabel(
+            "Coche les fichiers de tous ces groupes et donne une couleur à chaque groupe."
+        )
+        explication.setWordWrap(True)
+        self.liste = ListeACocher("Filtrer les groupes")
+        self.liste.remplir(groupes, coches)
+        boutons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        boutons.accepted.connect(self.accept)
+        boutons.rejected.connect(self.reject)
+        comparer = boutons.button(QDialogButtonBox.StandardButton.Ok)
+        comparer.setText("Comparer")
+        boutons.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
+        self.liste.modifiee.connect(lambda: comparer.setEnabled(bool(self.liste.coches())))
+        comparer.setEnabled(bool(coches))
+        colonne(self, explication, self.liste, boutons)
 
 
 class ChoixCapteurs(QDialog):
@@ -303,6 +329,7 @@ class FenetrePrincipale(QMainWindow):
         self.configurations: Configurations | None = None
         self.groupes: Groupes | None = None
         self._dernier_groupe = ""  # proposé pour une mise à jour
+        self._compares: list[str] = []  # groupes comparés, une couleur chacun
         self._graphe_modifie: str | None = None  # graphe ouvert dans « Composer »
         self.setWindowTitle("Post CSV")
         ecran = QApplication.primaryScreen().availableSize()
@@ -349,6 +376,14 @@ class FenetrePrincipale(QMainWindow):
         self.choix_groupe = QComboBox(placeholderText="Choisir un groupe de fichiers")
         self.choix_groupe.setToolTip("Cocher d'un coup tous les fichiers d'un groupe")
         self.choix_groupe.activated.connect(self._choisir_groupe)
+        self.bouton_comparer = QPushButton("Comparer…")
+        self.bouton_comparer.setToolTip("Afficher plusieurs groupes ensemble, une couleur par groupe")
+        self.bouton_comparer.clicked.connect(self._comparer_groupes)
+        self.choix_groupe.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        groupes = ligne(self.choix_groupe, self.bouton_comparer)
+        groupes.setStretch(0, 1)
         self.bouton_groupe = QPushButton("Enregistrer le groupe…")
         self.bouton_groupe.setToolTip("Enregistrer les fichiers cochés sous un nom")
         self.bouton_groupe.clicked.connect(self._demander_groupe)
@@ -362,7 +397,7 @@ class FenetrePrincipale(QMainWindow):
         fichiers = QGroupBox("Fichiers", flat=True)
         colonne(
             fichiers,
-            self.choix_groupe,
+            groupes,
             self.liste_fichiers,
             ligne(self.bouton_groupe, self.bouton_supprimer_groupe),
         )
@@ -399,9 +434,9 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_dupliquer.clicked.connect(
             lambda: self._demander_nouvelle_config(self._config().graphes)
         )
-        self.bouton_memoriser = QPushButton("Enregistrer les limites")
+        self.bouton_memoriser = QPushButton("Enregistrer les temps")
         self.bouton_memoriser.setToolTip(
-            "Retrouver les limites de temps actuelles en choisissant cette configuration"
+            "Retrouver les limites de temps et le recalage actuels en choisissant cette configuration"
         )
         self.bouton_memoriser.clicked.connect(self.memoriser_config)
         self.bouton_supprimer_config = QPushButton("Supprimer")
@@ -530,7 +565,15 @@ class FenetrePrincipale(QMainWindow):
         self.message_vide = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.message_vide.setStyleSheet("color: #666666; font-size: 14pt; background: white;")
 
-        limites = ligne(self.debut, self.fin)
+        self.origine = QComboBox()
+        self.origine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.origine.setToolTip(
+            "Prendre ce temps d'intérêt comme temps 0 de chaque essai, pour les superposer"
+        )
+        self._proposer_origines([])
+        self.origine.currentIndexChanged.connect(self._tracer)
+
+        limites = ligne(self.debut, self.fin, QLabel("Recaler sur"), self.origine)
         limites.addStretch()
         actions = ligne(*self.navigation)
         actions.addStretch()
@@ -577,11 +620,15 @@ class FenetrePrincipale(QMainWindow):
         self.etiquette_dossier.setText(Path(chemin).name)
         self.etiquette_dossier.setToolTip(str(chemin))
 
-        self.liste_fichiers.remplir(dossier.fichiers, self._derniers_fichiers())
+        fichiers, compares = self._derniers_fichiers()
+        self._compares = [g for g in compares if self.groupes and g in self.groupes]
+        self.liste_fichiers.remplir(dossier.fichiers, fichiers)
         self.debut.proposer(dossier.reperes)
         self.fin.proposer(dossier.reperes)
+        self._proposer_origines(dossier.reperes)
         self.debut.definir(Limite())
         self.fin.definir(Limite())
+        self._definir_origine(self.reglages.value("origine", "") or "")
         self._composer(Graphe())
         # Reprendre la dernière configuration utilisée, sinon la première.
         self._remplir_configs(self.reglages.value("configuration", ""))
@@ -605,13 +652,33 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(self, "Enregistrement impossible", str(e))
             return []
 
-    def _derniers_fichiers(self) -> list[str]:
-        """Fichiers cochés à la fermeture, si c'était dans ce dossier."""
+    def _derniers_fichiers(self) -> tuple[list[str], list[str]]:
+        """Fichiers cochés et groupes comparés à la fermeture, si c'était dans ce dossier."""
         try:
-            dossier, fichiers = json.loads(self.reglages.value("fichiers", ""))
+            dossier, fichiers, *suite = json.loads(self.reglages.value("fichiers", ""))
         except (TypeError, ValueError):
-            return []
-        return fichiers if dossier == str(self.dossier.dossier) else []
+            return [], []
+        if dossier != str(self.dossier.dossier):
+            return [], []
+        return fichiers, suite[0] if suite else []
+
+    def _proposer_origines(self, reperes: Iterable[str]) -> None:
+        """Met à jour les repères proposés pour le recalage sans changer le choix en cours."""
+        choisie = self.origine.currentData() or ""
+        self.origine.blockSignals(True)
+        self.origine.clear()
+        self.origine.addItem("Aucun", "")
+        for r in reperes:
+            self.origine.addItem(r, r)
+        self.origine.blockSignals(False)
+        self._definir_origine(choisie)
+
+    def _definir_origine(self, repere: str) -> None:
+        self.origine.blockSignals(True)
+        if self.origine.findData(repere) < 0:
+            self.origine.addItem(f"{repere} (introuvable)", repere)
+        self.origine.setCurrentIndex(self.origine.findData(repere))
+        self.origine.blockSignals(False)
 
     def actualiser(self) -> None:
         """Relit les CSV du disque en gardant la sélection et le zoom."""
@@ -626,6 +693,7 @@ class FenetrePrincipale(QMainWindow):
         self.liste_fichiers.remplir(self.dossier.fichiers, self.liste_fichiers.coches())
         self.debut.proposer(self.dossier.reperes)
         self.fin.proposer(self.dossier.reperes)
+        self._proposer_origines(self.dossier.reperes)
         self._composer(self.graphe_compose(), self._graphe_modifie)
         nom = self.choix_config.currentText()
         self._remplir_configs(nom)
@@ -654,27 +722,50 @@ class FenetrePrincipale(QMainWindow):
             self._tracer()
 
     def _lire_donnees(self, graphes: list[Graphe], fichiers: list[str]):
-        """Données utiles aux graphes, entre les limites, et fichiers sans ces limites."""
+        """Données utiles aux graphes, entre les limites et recalées, et fichiers sans repère."""
+        origine = Limite(self.origine.currentData())
         donnees, sans_repere = {f: {} for f in fichiers}, []
         utiles = {c for g in graphes for c in (g.x, *g.y)}
         for f in fichiers:
             t0 = instant(self.debut.valeur(), f, self.dossier.reperes, -np.inf)
             t1 = instant(self.fin.valeur(), f, self.dossier.reperes, np.inf)
-            if t0 is None or t1 is None:
+            zero = instant(origine, f, self.dossier.reperes, 0.0)
+            if t0 is None or t1 is None or zero is None:
                 sans_repere.append(f)
                 continue
+            # Un temps fixe se lit sur l'axe affiché, donc après recalage.
+            t0 += zero if self.debut.valeur().repere == FIXE else 0
+            t1 += zero if self.fin.valeur().repere == FIXE else 0
             colonnes = self.dossier.charger(f)
             if colonnes:
                 garder = (colonnes[TEMPS] >= t0) & (colonnes[TEMPS] <= t1)
                 donnees[f] = {c: v[garder] for c, v in colonnes.items() if c in utiles}
+                if TEMPS in donnees[f]:
+                    donnees[f][TEMPS] = donnees[f][TEMPS] - zero
         return donnees, sans_repere
+
+    def _habillage(self) -> dict:
+        """Ce qui change l'aspect des graphes sans changer leur liste."""
+        origine = self.origine.currentData()
+        groupes = {}
+        for g in self._compares:
+            for f in self.groupes[g]:
+                groupes.setdefault(f, g)  # dans deux groupes : le premier compte
+        return {
+            "limites": (self.debut.valeur(), self.fin.valeur(), origine),
+            "titre_temps": f"Temps depuis {origine} (s)" if origine else TEMPS,
+            "groupes": groupes or None,
+        }
 
     def _tracer(self) -> None:
         graphes = self._graphes_a_tracer()
         fichiers = self.liste_fichiers.coches()
         donnees, sans_repere = {}, []
         if self.dossier:
-            self.reglages.setValue("fichiers", json.dumps([str(self.dossier.dossier), fichiers]))
+            self.reglages.setValue(
+                "fichiers", json.dumps([str(self.dossier.dossier), fichiers, self._compares])
+            )
+            self.reglages.setValue("origine", self.origine.currentData())
         if self.dossier and fichiers:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
@@ -682,9 +773,7 @@ class FenetrePrincipale(QMainWindow):
             finally:
                 QApplication.restoreOverrideCursor()
         # Les couleurs dépendent de tous les fichiers cochés, même sans repère.
-        manquants = self.graphes.tracer(
-            graphes, fichiers, donnees, (self.debut.valeur(), self.fin.valeur())
-        )
+        manquants = self.graphes.tracer(graphes, fichiers, donnees, **self._habillage())
         prefixes = tuple(f"{f} / " for f in sans_repere)
         manquants = [m for m in manquants if not m.startswith(prefixes)]
         self._annoter_listes(fichiers)
@@ -754,7 +843,7 @@ class FenetrePrincipale(QMainWindow):
         if self.dossier:
             messages += [f"{f} : {e}" for f, e in self.dossier.erreurs_reperes.items()]
         if sans_repere:
-            messages.append("Limite de temps non définie pour " + resume(sans_repere))
+            messages.append("Temps d'intérêt non défini pour " + resume(sans_repere))
         if manquants:
             messages.append("Pas de données pour " + resume(manquants))
         self.statusBar().showMessage(
@@ -817,7 +906,7 @@ class FenetrePrincipale(QMainWindow):
     def _groupe_actuel(self) -> str:
         """Nom du groupe qui correspond exactement aux fichiers cochés, sinon vide."""
         coches = set(self.liste_fichiers.coches())
-        if not self.groupes or not coches:
+        if not self.groupes or not coches or self._compares:
             return ""
         presents = set(self.dossier.fichiers)
         noms = [n for n in self.groupes.noms if set(self.groupes[n]) & presents == coches]
@@ -830,15 +919,35 @@ class FenetrePrincipale(QMainWindow):
     def _maj_groupes(self) -> None:
         actuel = self._groupe_actuel()
         self.choix_groupe.setCurrentIndex(self.choix_groupe.findText(actuel) if actuel else -1)
+        self.choix_groupe.setPlaceholderText(
+            "Comparaison : " + ", ".join(self._compares)
+            if self._compares
+            else "Choisir un groupe de fichiers"
+        )
         self.choix_groupe.setEnabled(self.choix_groupe.count() > 0)
+        self.bouton_comparer.setEnabled(self.choix_groupe.count() > 1)
         self.bouton_groupe.setEnabled(
             self.groupes is not None and bool(self.liste_fichiers.coches())
         )
         self.bouton_supprimer_groupe.setEnabled(bool(actuel))
 
+    def _comparer_groupes(self) -> None:
+        coches = self._compares or [g for g in [self._groupe_actuel()] if g]
+        choix = ChoixGroupes(self, self.groupes.noms, coches)
+        if choix.exec():
+            self.comparer(choix.liste.coches())
+
+    def comparer(self, noms: list[str]) -> None:
+        """Coche les fichiers de ces groupes. Avec un seul, revient à une couleur par fichier."""
+        self._compares = noms if len(noms) > 1 else []
+        self._cocher_fichiers([f for g in noms for f in self.groupes[g]])
+
     def _choisir_groupe(self) -> None:
         self._dernier_groupe = self.choix_groupe.currentText()
-        fichiers = self.groupes[self._dernier_groupe]
+        self._compares = []
+        self._cocher_fichiers(self.groupes[self._dernier_groupe])
+
+    def _cocher_fichiers(self, fichiers: list[str]) -> None:
         self.liste_fichiers.remplir(self.dossier.fichiers, fichiers)
         self._tracer()
         introuvables = [f for f in fichiers if f not in self.dossier.fichiers]
@@ -879,7 +988,7 @@ class FenetrePrincipale(QMainWindow):
             return
         self._dernier_groupe = nom
         self._remplir_groupes()
-        self._maj_groupes()
+        self._tracer()
         self.statusBar().showMessage(f"Groupe « {nom} » enregistré ({len(fichiers)} fichiers).", 5000)
 
     def _supprimer_groupe(self) -> None:
@@ -955,6 +1064,8 @@ class FenetrePrincipale(QMainWindow):
         if self._config_enregistree():  # l'automatique garde les limites en cours
             self.debut.definir(config.debut)
             self.fin.definir(config.fin)
+            if config.origine is not None:
+                self._definir_origine(config.origine)
         self._tracer()
 
     def _ecrire_config(self, nom: str, config: Configuration) -> bool:
@@ -982,7 +1093,9 @@ class FenetrePrincipale(QMainWindow):
     def creer_config(self, nom: str, graphes: Iterable[Graphe] = ()) -> bool:
         """Configuration avec ces graphes et les limites de temps actuelles."""
         affiches = [e.text() for e in self.liste_graphes.selectedItems()]
-        config = Configuration(list(graphes), self.debut.valeur(), self.fin.valeur())
+        config = Configuration(
+            list(graphes), self.debut.valeur(), self.fin.valeur(), self.origine.currentData()
+        )
         if not self._ecrire_config(nom, config):
             return False
         self._remplir_configs(nom)
@@ -993,9 +1106,14 @@ class FenetrePrincipale(QMainWindow):
 
     def memoriser_config(self) -> None:
         nom = self.choix_config.currentText()
-        config = replace(self._config(), debut=self.debut.valeur(), fin=self.fin.valeur())
+        config = replace(
+            self._config(),
+            debut=self.debut.valeur(),
+            fin=self.fin.valeur(),
+            origine=self.origine.currentData(),
+        )
         if self._ecrire_config(nom, config):
-            self.statusBar().showMessage(f"Limites de temps enregistrées dans « {nom} ».", 5000)
+            self.statusBar().showMessage(f"Limites de temps et recalage enregistrés dans « {nom} ».", 5000)
 
     def _supprimer_config(self) -> None:
         nom = self.choix_config.currentText()
@@ -1183,7 +1301,7 @@ class FenetrePrincipale(QMainWindow):
         Renvoie ce sous-dossier, le nombre d'images et les graphes sans données.
         """
         graphes, fichiers = self._config().graphes, self.liste_fichiers.coches()
-        groupe = self._groupe_actuel() or f"{len(fichiers)} fichiers"
+        groupe = " + ".join(self._compares) or self._groupe_actuel() or f"{len(fichiers)} fichiers"
         base = nom_de_fichier(f"{self.choix_config.currentText()} - {groupe}")
         dossier, n = parent / base, 2
         while dossier.exists():  # ne jamais écraser un export précédent
@@ -1206,7 +1324,7 @@ class FenetrePrincipale(QMainWindow):
                 if avancement.wasCanceled():
                     break
                 donnees, _ = self._lire_donnees([graphe], fichiers)
-                zone.tracer([graphe], fichiers, donnees)
+                zone.tracer([graphe], fichiers, donnees, **self._habillage())
                 if zone.vide:
                     sans_donnees.append(graphe.nom)
                     continue

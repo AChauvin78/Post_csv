@@ -36,6 +36,7 @@ class Configuration:
     graphes: list[Graphe] = field(default_factory=list)
     debut: Limite = field(default_factory=Limite)
     fin: Limite = field(default_factory=Limite)
+    origine: str | None = None  # repère pris comme temps 0, « » : aucun, None : non précisé
 
 
 def _ecrire_json(chemin: Path, contenu: dict) -> None:
@@ -53,6 +54,7 @@ def _depuis_json(nom: str, contenu: dict) -> Configuration:
         graphes=[Graphe(**g) for g in contenu["graphes"]],
         debut=Limite(**contenu["debut"]),
         fin=Limite(**contenu["fin"]),
+        origine=contenu.get("origine"),
     )
 
 
