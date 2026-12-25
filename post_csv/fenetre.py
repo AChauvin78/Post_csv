@@ -2183,10 +2183,10 @@ class FenetrePrincipale(QMainWindow):
             texte += "\n\nSans données dans les fichiers cochés, non exportés :\n"
             texte += "\n".join(sans_donnees)
         message = QMessageBox(QMessageBox.Icon.Information, "Export", texte, parent=self)
-        ouvrir = message.addButton("Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
+        montrer = message.addButton("Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
         message.addButton(QMessageBox.StandardButton.Close).setText("Fermer")
         ouvrir(message)
-        if message.clickedButton() is ouvrir:
+        if message.clickedButton() is montrer:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(dossier)))
 
     def exporter_config(self, parent: Path) -> tuple[Path, int, list[str]]:

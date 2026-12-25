@@ -10,7 +10,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QClipboard, QImage, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from post_csv.capteurs import EditionCalcules, ReglageLissage
 from post_csv.configurations import PAR_FICHIER, SUPERPOSE, Configuration, Graphe, Histogramme
@@ -1666,3 +1666,15 @@ def test_vue_complete_apres_un_tres_fort_dezoom(fenetre):
     f.graphes.vue_complete()
     vue.updateAutoRange()
     assert sum(vue.viewRange(), []) == pytest.approx(sum(avant, []), rel=0.05, abs=0.05)
+
+
+def test_message_de_fin_d_export(fenetre, tmp_path, monkeypatch):
+    f = fenetre
+    f.onglets.setCurrentIndex(0)
+    cocher(f.liste_fichiers, "a.csv")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path / "export"))
+    textes = []
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda m: textes.append(m.text()))
+    f._exporter_config()
+    assert len(textes) == 1 and "2 images enregistrées" in textes[0]
